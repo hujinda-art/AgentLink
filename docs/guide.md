@@ -13,8 +13,6 @@ Windows 10/11 x64 推荐直接双击 `dist/AgentLink.exe`，点击「启动并�
 
 切换版本前先停用旧服务。使用旧包接入的客户端需要在管理页检查并更新接入路径。卸载前先在管理页卸载受管接入，停止服务，再清理对应运行目录。用户配置和数据库默认保存在 `%USERPROFILE%\.agentlink`，与运行环境分开。当前 EXE 未签名，分发时应同时提供 `dist/SHA256SUMS.txt`。
 
-旧版脚本方式仍可使用。Windows 用户安装带 Tk 的 Python 3.10 或更高版本后，解压 自行构建的旧版 Windows 启动包，双击 `打开 AgentLink.pyw`。从本仓库使用时，先确保 `dist` 中有对应版本的 Wheel。点击「安装并打开管理页」并确认后，启动器会在 `%LOCALAPPDATA%\AgentLink\runtime` 创建独立环境，安装本地 Wheel 和联网获取的依赖，再打开浏览器。后续可以从同一窗口打开面板或停止服务。旧版本服务仍运行时，请先保存工作并停服。
-
 已用 pip 安装的用户可以双击安装环境的 `Scripts/agentlink-panel.exe`，或运行 `agentlink ui`。也可在会话协作面板顶部点击「Harness 管理」。管理页位于当前服务的 `/tree-panel/harness`。
 
 1. 选择「接入与更新」，勾选客户端，查看配置路径。未检测到的客户端也可提前准备配置。
