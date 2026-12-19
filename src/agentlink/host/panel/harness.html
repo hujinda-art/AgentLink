@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harness 管理 · AgentLink</title>
+  <link rel="stylesheet" href="/tree-panel/panel.css">
+  <link rel="stylesheet" href="/tree-panel/harness.css">
+  <script defer src="/tree-panel/harness.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="heading"><span class="brand" aria-hidden="true">T</span>
+      <div><h1>AgentLink</h1><p>本地会话协作</p></div>
+    </div>
+    <button class="top-action" id="leave">进入协作面板 →</button>
+  </header>
+  <main>
+    <div class="section-caption intro">
+      <div><h2 id="title">Harness 管理</h2><p>选择要接入的客户端。安装后，在协作面板中指定参与任务的会话。</p></div>
+      <button class="outline quiet" id="refresh">重新检测</button>
+    </div>
+    <section class="guide" aria-label="接入步骤" id="steps">
+      <div><b>01　选择并配置</b><p>只勾选需要的客户端，预览写入位置后确认。不会安装客户端本身。</p></div>
+      <div><b>02　重启并检测</b><p>重启选中的客户端，打开工作区后点击「重新检测」。适配器信号有效期为 20 秒。</p></div>
+      <div><b>03　进入协作面板</b><p>添加历史会话并保存绑定。会话在线数取自宿主心跳，尚未绑定时可以为零。</p></div>
+    </section>
+    <div id="message" role="status" hidden></div>
+    <section class="surface" aria-label="客户端配置">
+      <div class="section-caption">
+        <div id="actions" class="mode-picker" role="group" aria-label="管理操作">
+          <button data-action="install" aria-pressed="true">接入与更新</button>
+          <button data-action="disable" aria-pressed="false">停用</button>
+          <button data-action="uninstall" aria-pressed="false">卸载</button>
+        </div>
+        <button class="quiet" id="select">选择已检测项</button>
+      </div>
+      <p class="hint" id="help"></p>
+      <div id="cards" aria-live="polite"></div>
+      <div class="summary">
+        <div><b id="count">未选择客户端</b><p class="muted">预览后再确认写入。未选中的客户端保持原样。</p></div>
+        <button class="primary" id="preview" disabled>预览更改 →</button>
+      </div>
+    </section>
+    <div class="summary">
+      <p class="muted">可随时通过协作面板顶部的「Harness 管理」返回。</p>
+      <button class="primary" id="finish">进入协作面板 →</button>
+    </div>
+  </main>
+  <dialog id="review" aria-labelledby="review-title">
+    <h2 id="review-title">确认更改</h2>
+    <p id="targets"></p>
+    <p id="warning" hidden></p>
+    <label id="consent" hidden><input type="checkbox" id="replace">同意备份并接管所选客户端已有的同名配置或 Skill</label>
+    <ul id="files"></ul>
+    <p id="backup" class="muted">备份保存在本机用户目录，可能包含原客户端凭据，请勿分享。预览有效期为 5 分钟。</p>
+    <div class="actions"><button class="quiet" id="cancel">取消</button><button class="primary" id="commit">确认写入</button></div>
+  </dialog>
+</body>
+</html>

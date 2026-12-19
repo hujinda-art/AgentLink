@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tree 协作面板</title>
+  <link rel="stylesheet" href="/tree-panel/panel.css">
+  <script defer src="/tree-panel/graph.js"></script>
+  <script defer src="/tree-panel/panel.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="heading">
+      <span class="brand" aria-hidden="true">T</span>
+    <div><h1>会话协作面板</h1><p>Codex · DeepSeek · OpenCode</p></div>
+    </div>
+    <div class="actions">
+      <a class="top-action manage-link" href="/tree-panel/harness">Harness 管理</a>
+      <button class="top-action" id="new-group" type="button">新建协作组</button>
+    </div>
+  </header>
+  <main>
+    <div id="notice" role="status" aria-live="polite" hidden></div>
+    <aside class="surface catalog" aria-labelledby="catalog-title">
+      <h2 id="catalog-title">协作组</h2>
+      <div id="groups" class="groups"></div>
+      <div class="division"></div>
+      <div class="section-caption">
+        <h2>侧栏会话</h2>
+        <button class="quiet outline" id="open-history" type="button">添加历史会话</button>
+      </div>
+      <p class="muted">这里显示已添加的会话和当前协作组成员。</p>
+      <h3 class="thread-group">Codex</h3>
+      <div id="threads" class="threads"></div>
+      <h3 class="thread-group">DeepSeek</h3>
+      <div id="dsh-desktop-sessions" class="threads"></div>
+      <div class="section-caption sidebar-source"><h3 class="thread-group">OpenCode 与外部节点</h3><button class="quiet" id="refresh-external" type="button">刷新状态</button></div>
+      <div id="external-sessions" class="threads"></div>
+    </aside>
+    <div class="workspace">
+      <section class="surface" aria-labelledby="topology-title">
+        <div class="section-caption">
+          <div><h2 id="topology-title">父子关系</h2><p class="muted" id="group-caption" aria-live="polite"></p></div>
+          <div class="actions">
+            <button id="reload-group" type="button" class="quiet" hidden>重新载入</button>
+            <button id="unlink" class="quiet outline" type="button" hidden>解除协作组</button>
+            <button id="save-group" class="primary" type="button" aria-describedby="group-caption">保存绑定</button>
+          </div>
+        </div>
+        <div class="mode-picker" role="group" aria-label="协作模式">
+          <button type="button" id="mode-tree" aria-pressed="true">Tree · 层级</button>
+          <button type="button" id="mode-graph" aria-pressed="false">Graph · 平级</button>
+          <button type="button" id="mode-hybrid" aria-pressed="false">Hybrid · 混合</button>
+        </div>
+        <div class="settings">
+          <label id="edge-kind-field" hidden>连接方式<select id="edge-kind">
+            <option value="directed">父 → 子 · 先选上级</option>
+            <option value="peer">平级 ↔ 双向协作</option>
+            <option value="remove">移除连接</option>
+          </select></label>
+          <label id="root-field">主会话<select id="root" aria-label="主会话"></select></label>
+          <label>布局<select id="layout" aria-label="布局">
+            <option value="star">星型 · 直接分派</option>
+            <option value="chain">链型 · 逐级分派</option>
+            <option value="custom">自定义父子关系</option>
+          </select></label>
+          <label id="graph-admin-field" hidden>连接管理权限<select id="graph-admin"></select></label>
+          <label id="root-owner-field">主会话运行位置<select id="root-owner" aria-label="主会话运行位置">
+            <option value="desktop">Codex 桌面端</option>
+            <option value="panel">Tree 面板代管</option>
+          </select></label>
+          <label id="children-owner-field"><span id="children-owner-label">Codex 下级运行位置</span><select id="children-owner">
+            <option value="desktop">Codex 桌面端</option>
+            <option value="panel">Tree 面板代管</option>
+          </select></label>
+        </div>
+        <div id="parents" class="parent-settings" hidden></div>
+        <div id="graph-controls" hidden>
+          <div class="section-caption">
+            <strong id="edge-count"></strong>
+            <button id="reset-layout" type="button" class="quiet">重排节点</button>
+          </div>
+          <div class="edge-edit">
+            <label>起点<select id="edge-source"></select></label>
+            <label>终点<select id="edge-target"></select></label>
+            <button type="button" class="primary" id="edge-apply">添加连接</button>
+          </div>
+          <p id="edge-feedback" role="status" aria-live="polite"></p>
+          <p id="graph-hint" class="muted" aria-live="polite"></p>
+        </div>
+        <div id="recovery"></div>
+        <div id="tree" class="diagram" aria-label="父子关系预览"></div>
+        <details id="edge-review" hidden>
+          <summary>查看与修改连接</summary>
+          <div id="edge-list"></div>
+        </details>
+        <div class="automation">
+          <div><strong>自动领取</strong><p id="auto-hint"></p></div>
+          <label class="switch"><input id="auto" type="checkbox" aria-label="启用自动领取" aria-describedby="auto-hint"><span></span></label>
+        </div>
+      </section>
+      <section class="surface" aria-labelledby="tasks-title">
+        <div class="section-caption"><h2 id="tasks-title">任务与回包</h2><span id="task-counter" class="pill"></span></div>
+        <div class="settings" id="graph-send" hidden>
+          <label>发起会话<select id="sender"></select></label>
+          <label>操作<select id="operation">
+            <option value="request">协作请求 · 需要交付</option>
+            <option value="message">点对点消息</option>
+            <option value="broadcast">广播给所有直连邻居</option>
+            <option value="prompt">在 Codex 原会话发起协作</option>
+          </select></label>
+        </div>
+        <details id="graph-budgets" hidden>
+          <summary>设置时间预算（可选）</summary>
+          <div class="settings">
+            <label>每阶段秒数<input id="stage-budget" type="number" min="1" step="1" placeholder="使用宿主默认值" form="dispatch"></label>
+            <label>任务总秒数<input id="task-budget" type="number" min="1" step="1" placeholder="含排队和等待" form="dispatch"></label>
+          </div>
+        </details>
+        <label id="graph-topic-field" hidden>关联话题<select id="graph-topic"></select></label>
+        <div id="workspace-field" hidden>
+          <label>工作区访问
+          <select id="workspace-access">
+            <option value="write">独占写入（默认）</option>
+            <option value="read">只读检查（允许并行）</option>
+          </select>
+          </label>
+          <details id="workspace-files">
+            <summary>指定文件（可选）</summary>
+            <p class="muted">每行一个相对执行节点工作目录的文件路径。两栏留空时保护整个目录。可写文件允许读取。</p>
+            <label id="write-field">可写文件<textarea rows="2" id="write-files" placeholder="src/main.py"></textarea></label>
+            <label>只读文件<textarea rows="2" id="read-files" placeholder="config/settings.json"></textarea></label>
+          </details>
+        </div>
+        <form id="dispatch" class="dispatch">
+          <label id="destination-field"><span id="destination-label">执行入口</span><select id="destination" required></select></label>
+          <label><span id="instruction-label">任务内容</span><textarea id="instruction" placeholder="例如：只读检查棋盘缩放时是否裁切" maxlength="10000" required></textarea></label>
+          <button id="send-task" class="primary" type="submit" aria-describedby="dispatch-hint">发出委托</button>
+        </form>
+        <p class="muted" id="dispatch-hint" hidden></p>
+        <details id="graph-activity" hidden>
+          <summary>近期消息</summary>
+          <div id="graph-posts"></div>
+        </details>
+        <div id="tasks"></div>
+      </section>
+    </div>
+  </main>
+  <dialog id="history-dialog" class="surface history-dialog" aria-labelledby="history-title">
+    <div class="section-caption">
+      <h2 id="history-title">添加历史会话</h2>
+      <form method="dialog"><button class="quiet" type="submit">完成</button></form>
+    </div>
+    <form class="history-search" id="history-search">
+      <label>Harness<select id="history-harness">
+        <option value="codex">Codex</option>
+        <option value="dsh">DeepSeek</option>
+        <option value="opencode">OpenCode</option>
+      </select></label>
+      <label>搜索会话<input id="history-query" type="search" maxlength="160"></label>
+      <button class="quiet outline" type="submit">搜索</button>
+    </form>
+    <p id="history-status" class="muted" role="status"></p>
+    <div id="history-results" class="threads"></div>
+    <button id="history-more" class="quiet" type="button" hidden>加载更多</button>
+  </dialog>
+</body>
+</html>

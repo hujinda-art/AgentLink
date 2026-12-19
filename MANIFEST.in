@@ -1,0 +1,5 @@
+include tests/*.mjs
+include *.pyw
+include windows/*.py windows/*.cs
+
+include LICENSE SECURITY.md CHANGELOG.md docs/*.md docs/*.png
