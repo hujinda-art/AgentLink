@@ -47,3 +47,14 @@ dialog .actions {margin-top:20px}
 .runtime.live {background:#e6f4e6;color:#135337}
 .runtime p {margin:3px 0 0}
 .client details {margin-top:auto}
+
+.adapters {margin-top:22px}
+.adapters .hint {margin:4px 0 10px}
+.adapter-actions,.adapter-line {display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:14px 0}
+.adapter-actions a {padding:10px 14px;font-size:14px}
+.adapters details {margin:14px 0}
+.adapters textarea {width:100%;margin-top:10px}
+.adapter-line {border-top:1px solid var(--line);padding-top:12px;overflow-wrap:anywhere}
+.adapter-line b {flex:1;min-width:155px}
+#adapter-note {color:var(--green);margin-top:12px}
+#adapter-note.problem {color:#893602}

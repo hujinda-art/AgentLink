@@ -42,6 +42,25 @@
         <button class="primary" id="preview" disabled>预览更改 →</button>
       </div>
     </section>
+    <section class="surface adapters" aria-labelledby="adapter-title">
+      <div class="section-caption">
+        <div><h2 id="adapter-title">接入其他 Harness</h2>
+          <p class="hint">ALAP 1.0 · 下载开发包并解压到目标工作区，把开发提示词发给其中的 Agent。</p></div>
+        <button class="outline quiet" id="probe">检测连接</button>
+      </div>
+      <div class="adapter-actions">
+        <a class="primary manage-link" href="/tree-panel/adapter-kit.zip" download>下载适配器开发包</a>
+        <button class="outline" id="copy-prompt">复制开发提示词</button>
+        <button class="outline" id="import-adapter">导入 adapter.json</button>
+        <input type="file" id="adapter-file" accept=".json,application/json" hidden>
+      </div>
+      <details id="prompt-box"><summary>查看开发提示词</summary>
+        <textarea readonly rows="5" aria-label="开发提示词" id="adapter-prompt">请读取工作区 AgentLink-Adapter-Kit/START-HERE.md 和 alap-v1/README.md，为当前 Harness 实现 ALAP 1.0 适配器。核实原生能力，在授权范围内安装协作 Skill 并映射真实工具，交付 adapter.json 和回滚方法。只接入我选定的会话，征得同意后设置 discoverable=true。请在本端启动适配器，验证心跳、领取和回包，分别报告实测和未支持的能力。</textarea>
+      </details>
+      <p class="muted">导入只登记声明。同一 ID 将更新原声明。请在目标客户端运行适配器，并允许会话对面板可见。</p>
+      <p id="adapter-note" role="status"></p>
+      <div id="adapter-list"></div>
+    </section>
     <div class="summary">
       <p class="muted">可随时通过协作面板顶部的「Harness 管理」返回。</p>
       <button class="primary" id="finish">进入协作面板 →</button>

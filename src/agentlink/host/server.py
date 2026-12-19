@@ -144,6 +144,19 @@ def make_handler(harness):
 
         def panel_get(self, url):
             self.panel_guard()
+            if url.path == "/tree-panel/adapter-kit.zip":
+                content = Path(__file__).with_name("adapter-kit.zip").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", "attachment; filename=AgentLink-Adapter-Kit.zip")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if url.path == "/tree-panel/api/adapters":
+                from .installation import adapter_inventory
+                return self.respond(200, adapter_inventory(harness.sessions))
             if url.path in PANEL_FILES:
                 filename, content_type = PANEL_FILES[url.path]
                 content = (Path(__file__).with_name("panel") / filename).read_bytes()
@@ -185,11 +198,14 @@ def make_handler(harness):
         def panel_post(self, path, data):
             self.panel_guard(write=True)
             panel = self.server.panel
-            if path == "/tree-panel/api/harness":
+            if path in ("/tree-panel/api/harness", "/tree-panel/api/adapters"):
                 from .installation import process
                 if (self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
                         or self.headers.get("X-AgentLink-Panel") != "1"):
                     raise PermissionError("请从本机管理页面提交操作")
+                if path.endswith("/adapters"):
+                    from .installation import manage_adapter
+                    return 200, manage_adapter(harness.sessions, data)
                 return 200, process(data)
             if path == "/tree-panel/api/groups":
                 return 200, panel.save_group(data)

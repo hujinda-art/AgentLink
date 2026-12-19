@@ -1,0 +1,14 @@
+{
+  "id": "lab-editor",
+  "name": "Lab Editor",
+  "version": "1.2.3",
+  "protocol_versions": [
+    "1.0"
+  ],
+  "transport": "http",
+  "capabilities": {
+    "skill_loading": true,
+    "session_wakeup": true
+  },
+  "skill_mode": "dynamic"
+}

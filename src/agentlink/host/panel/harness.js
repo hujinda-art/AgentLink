@@ -164,5 +164,75 @@ byId("finish").onclick = byId("leave").onclick = () => run(async () => {
   location.assign("/tree-panel");
 });
 byId("preview").onclick = () => run(preview);
-byId("refresh").onclick = () => run(refresh);
+byId("refresh").onclick = () => { run(refresh); probe(); };
 run(refresh);
+
+const adapterNote = (text, error = false) => {
+  byId("adapter-note").textContent = text;
+  byId("adapter-note").classList.toggle("problem", error);
+};
+async function adapters(body) {
+  const res = await fetch("/tree-panel/api/adapters", body ? {
+    method:"POST", headers:{"Content-Type":"application/json","X-AgentLink-Panel":"1"},
+    body:JSON.stringify(body)
+  } : {cache:"no-store"});
+  const result = await res.json();
+  if (!res.ok) throw new Error(result.error || "适配器请求失败");
+  return result;
+}
+async function probe(notice = "") {
+  const button = byId("probe");
+  button.disabled = true;
+  try {
+    const {manifests, connections} = await adapters();
+    const list = byId("adapter-list");
+    list.replaceChildren();
+    for (const m of manifests) {
+      const line = node("div", "", "adapter-line");
+      const remove = node("button", "移除声明", "quiet");
+      remove.onclick = async () => {
+        if (!confirm("只移除 " + m.id + " 的声明，保留已连接的会话和客户端插件。")) return;
+        try { await adapters({action:"forget", id:m.id}); await probe("声明已移除。"); }
+        catch (e) { adapterNote(e.message, true); }
+      };
+      line.append(node("b", m.name + " · " + m.id + " v" + m.version),
+        node("span", "Skill · " + m.skill_mode, "muted"), remove);
+      list.append(line);
+    }
+    const labels = {unknown:"等待就绪",idle:"空闲",busy:"忙碌",error:"异常",offline:"离线"};
+    for (const c of connections) {
+      const line = node("div", "", "adapter-line");
+      const status = c.presence === "suspended" ? "已暂停" : labels[c.state];
+      line.append(node("b", c.title), node("span", c.name + " · " + c.id + " v" + c.version),
+        node("span", status, "badge " + (status === "空闲" ? "ready" : "")));
+      if (!c.matches) line.append(node("span", "与导入声明不一致", "problem"));
+      list.append(line);
+    }
+    const online = connections.filter(c => c.state !== "offline").length;
+    adapterNote(notice + (connections.length ? "已连接 " + online + " / " + connections.length +
+      " 个可见会话，连接状态不代表已完成任务验证。" : "尚未检测到可见的 ALAP 会话。"));
+  } catch (e) { adapterNote(e.message, true); }
+  finally { button.disabled = false; }
+}
+byId("copy-prompt").onclick = async () => {
+  const prompt = byId("adapter-prompt");
+  try { await navigator.clipboard.writeText(prompt.value); adapterNote("已复制，请粘贴到目标 Harness。"); }
+  catch { byId("prompt-box").open = true; prompt.select(); adapterNote("请手动复制已选中的提示词。"); }
+};
+byId("import-adapter").onclick = () => byId("adapter-file").click();
+byId("adapter-file").onchange = async event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 65536) throw new Error("声明文件不能超过 64 KiB。");
+    const manifest = JSON.parse(await file.text());
+    if (!manifest?.id || !manifest.name || !manifest.version) throw new Error("请选择独立的 adapter.json 声明。");
+    if (!confirm("登记 " + manifest.name + " (" + manifest.id + ") v" + manifest.version +
+      "？同一 ID 的声明会被替换。")) return;
+    await adapters({action:"import", manifest});
+    await probe("已登记声明。");
+  } catch (e) { adapterNote(e instanceof SyntaxError ? "JSON 格式无效。" : e.message, true); }
+};
+byId("probe").onclick = () => probe();
+probe();

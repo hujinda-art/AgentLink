@@ -1,3 +1,15 @@
+# AgentLink v0.5.0-beta.1
+
+Windows x64 公开测试版。下载 **AgentLink.exe** 并启动，在「Harness 管理」中找到「接入其他 Harness」。已内置开发包，单独的 AgentLink-Adapter-Kit.zip 可供目标客户端开发时使用。
+
+- 支持 ALAP 1.0 协议握手、会话身份、心跳、忙闲状态及任务领取。原有三种客户端保持兼容。
+- 支持复制开发提示词、导入和移除 adapter.json 声明，以及检测允许显示的会话连接。声明只作登记，不执行第三方代码。请在目标 Harness 完成安装和启动。
+- 适配器开发包包含协议、示例、参考实现与三份协作 Skill。未知 Harness 的真实支持范围取决于原生接口，目前已用模拟客户端验证。
+
+升级前请结束正在执行的任务、停止旧服务并备份用户目录。启动新版后在管理页更新已有接入并重启相关客户端。需要 Windows 10/11 x64 和 .NET Framework 4.8。EXE 未签名，下载后可核对 SHA256SUMS.txt。仅供可信本机试用。
+
+[快速开始](https://github.com/hujinda-art/AgentLink#readme) · [安全说明](https://github.com/hujinda-art/AgentLink/blob/main/SECURITY.md)
+
 # AgentLink v0.4.0-beta.1
 
 首个 Windows x64 公开测试版。下载 **AgentLink.exe**，双击启动并在网页选择需要接入的客户端。无需额外安装 Python。

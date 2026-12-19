@@ -1,5 +1,6 @@
 """Build from a dedicated Windows Python 3.11 venv with this project and PyInstaller installed."""
 import hashlib
+import re
 import os
 from pathlib import Path
 import subprocess
@@ -42,7 +43,7 @@ if "--launcher-only" not in sys.argv:
 
 digest = hashlib.sha256((work / "runtime.zip").read_bytes()).hexdigest()
 source = Path("windows/Launcher.cs").read_text(encoding="utf8")
-(work / "Launcher.cs").write_text(source.replace("@VERSION@", version).replace("@HASH@", digest),
+(work / "Launcher.cs").write_text(source.replace("@FILEVERSION@", ".".join(re.findall(r"\d+", version)[:4])).replace("@VERSION@", version).replace("@HASH@", digest),
                                   encoding="utf-8-sig")
 subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                 "/r:System.IO.Compression.dll", "/r:System.IO.Compression.FileSystem.dll",
@@ -51,5 +52,8 @@ subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimi
                 "/out:" + str(dest / "AgentLink.exe"), str(work / "Launcher.cs")], check=True)
 print(dest / "AgentLink.exe")
 
+import shutil
+kit = dest / "AgentLink-Adapter-Kit.zip"
+shutil.copyfile(root / "src/agentlink/host/adapter-kit.zip", kit)
 exe = dest / "AgentLink.exe"
-(dest / "SHA256SUMS.txt").write_text(hashlib.sha256(exe.read_bytes()).hexdigest() + "  AgentLink.exe\n", encoding="ascii")
+(dest / "SHA256SUMS.txt").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest() + "  " + f.name + "\n" for f in (exe, kit)), encoding="ascii")

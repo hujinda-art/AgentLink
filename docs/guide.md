@@ -122,6 +122,7 @@ node --test tests/desktop.test.mjs tests/plugin.test.mjs
 
 ```powershell
 py -3.11 -m venv .build-env
+.\.build-env\Scripts\python.exe windows/build_kit.py
 .\.build-env\Scripts\python.exe -m pip install "pyinstaller==6.22.3" .
 .\.build-env\Scripts\python.exe windows/build.py
 .\.build-env\Scripts\python.exe windows/smoke.py

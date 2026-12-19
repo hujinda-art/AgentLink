@@ -134,3 +134,41 @@ class AdapterTest(unittest.TestCase):
         final = self.post("/sessions/task-status", root, dict(task_id=ref["task_id"], acknowledge=True))
         self.assertEqual(final["result"]["output"], "已确认")
         self.assertIsNone(self.call("pending")["event"])
+
+    def test_panel_kit_and_registration(self):
+        from io import BytesIO
+        from zipfile import ZipFile
+        origin = self.base
+        def panel(body=None):
+            origin = self.base
+            endpoint = origin + "/tree-panel/api/adapters"
+            request = Request(endpoint, json.dumps(body).encode() if body else None,
+                              {"Content-Type": "application/json", "Origin": origin, "X-AgentLink-Panel": "1"})
+            with urlopen(request, timeout=5) as response:
+                return json.load(response)
+
+        with urlopen(origin + "/tree-panel/adapter-kit.zip", timeout=5) as response:
+            with ZipFile(BytesIO(response.read())) as kit:
+                self.assertIsNone(kit.testzip())
+                self.assertEqual(sum(n.endswith("/SKILL.md") for n in kit.namelist()), 3)
+                self.assertIn("AgentLink-Adapter-Kit/START-HERE.md", kit.namelist())
+        self.post("/tree-panel/api/adapters", "", dict(action="import", manifest=self.manifest), 403)
+        with self.assertRaises(HTTPError) as bad:
+            panel(dict(action="import", manifest=self.manifest | {"entrypoint": "ignore"}))
+        self.assertEqual(bad.exception.code, 400)
+        panel(dict(action="import", manifest=self.manifest))
+        self.call("connect", self.body)
+        self.assertEqual(panel()["connections"], [])
+        self.stop()
+        self.start()
+        self.assertEqual(panel()["manifests"], [self.manifest])
+        self.body["session"]["discoverable"] = True
+        self.connection = self.call("connect", self.body | {"generation": 1})["connection_id"]
+        self.event(1, "session.busy")
+        view = panel()
+        self.assertEqual(view["connections"][0]["state"], "busy")
+        self.assertNotIn(self.token, json.dumps(view))
+        self.assertNotIn(self.connection, json.dumps(view))
+        panel(dict(action="forget", id=self.manifest["id"]))
+        self.assertEqual(panel()["manifests"], [])
+        self.assertEqual(len(panel()["connections"]), 1)

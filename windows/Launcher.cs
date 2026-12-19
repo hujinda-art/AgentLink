@@ -9,6 +9,9 @@ using System.Text;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 
+[assembly: AssemblyInformationalVersion("@VERSION@")]
+[assembly: AssemblyFileVersion("@FILEVERSION@")]
+
 sealed class Launcher : Form {
     const string VersionName = "@VERSION@";
     const string Digest = "@HASH@";

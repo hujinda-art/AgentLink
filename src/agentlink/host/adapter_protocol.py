@@ -79,6 +79,9 @@ def negotiate(manifest):
 
 
 TABLE = """
+    CREATE TABLE IF NOT EXISTS adapter_manifests (
+        id TEXT PRIMARY KEY, manifest TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS adapter_connections (
         session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id),
         adapter_id TEXT NOT NULL, instance_id TEXT NOT NULL, native_id TEXT NOT NULL,

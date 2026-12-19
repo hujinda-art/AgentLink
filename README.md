@@ -2,9 +2,11 @@
 
 **让 Codex、DeepSeek Harness 和 OpenCode 中已有的对话在本机协作。**
 
-[下载 Windows x64 预发布版](https://github.com/hujinda-art/AgentLink/releases/tag/v0.4.0-beta.1) · [配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
+[下载 Windows x64 预发布版](https://github.com/hujinda-art/AgentLink/releases/tag/v0.5.0-beta.1) · [配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
-开发者预览分支提供 [ALAP 1.0 适配器协议与实验](docs/alap-v1/README.md)。已发布的 Windows Beta 1 尚未包含该接口。
+### 接入其他 Harness
+
+打开「Harness 管理 → 接入其他 Harness」，下载开发包并解压到目标 Agent 的工作区，复制面板提示词给它。要求它根据 [ALAP 1.0 协议](docs/alap-v1/README.md) 实现适配器、配置 Skill 并生成 adapter.json。导入声明后，在目标客户端启动适配器，允许目标会话对面板可见，再点击「检测连接」。只登记声明不会执行插件，也不会自动授权或绑定会话。原生唤醒等能力取决于目标客户端。请只在可信环境使用。
 
 ## 第一次使用
 

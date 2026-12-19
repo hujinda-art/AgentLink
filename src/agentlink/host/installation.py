@@ -5,6 +5,7 @@ import json
 import secrets
 import time
 
+from . import adapter_protocol as alap
 from agentlink import integrations as installer
 from agentlink.host.config import HOME
 from agentlink.service import exclusive
@@ -70,3 +71,40 @@ def process(data):
         return {"applied": True}
     except (OSError, RuntimeError, KeyError, TypeError) as exc:
         raise ValueError("无法操作配置，请检查文件权限、安装记录及是否有其他安装进程") from exc
+
+
+def manage_adapter(sessions, data):
+    # Manifests are data only. Do not touch executable paths or grant access.
+    if set(data) == {"action", "manifest"} and data["action"] == "import":
+        try:
+            manifest = alap.validate(alap.Manifest, data["manifest"])
+            alap.negotiate(manifest)
+        except alap.ProtocolError as exc:
+            raise ValueError("请检查 ALAP 声明文件、协议版本和能力组合 (" + exc.code + ")") from None
+        with sessions._transaction() as (db, _):
+            db.execute("""INSERT INTO adapter_manifests VALUES (?,?)
+                          ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest""",
+                       (manifest.id, manifest.model_dump_json()))
+        return {"id": manifest.id}
+    if set(data) == {"action", "id"} and data["action"] == "forget" and isinstance(data["id"], str):
+        with sessions._transaction() as (db, _):
+            db.execute("DELETE FROM adapter_manifests WHERE id=?", (data["id"],))
+        return {"removed": True}
+    raise ValueError("无效的适配器管理请求")
+
+
+def adapter_inventory(sessions):
+    with sessions._transaction() as (db, _):
+        manifests = {key: json.loads(doc) for key, doc in
+                     db.execute("SELECT id,manifest FROM adapter_manifests ORDER BY id")}
+        connections = []
+        for row in db.execute("""SELECT a.*, r.native_title FROM adapter_connections a
+                JOIN agent_session_runtime r ON r.session_id=a.session_id
+                WHERE r.discoverable=1 ORDER BY a.adapter_id,r.native_title"""):
+            manifest = json.loads(row["manifest"])
+            identity = row["adapter_id"]
+            connections.append(dict(id=identity, name=manifest["name"], version=manifest["version"],
+                title=row["native_title"], state=alap.state(sessions, row),
+                presence=sessions._worker_status(db, row["session_id"])["status"],
+                matches=identity not in manifests or manifests[identity] == manifest))
+    return {"manifests": list(manifests.values()), "connections": connections}
