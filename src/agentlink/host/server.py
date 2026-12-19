@@ -11,6 +11,7 @@ from threading import Thread
 from urllib.parse import parse_qs, urlparse
 
 from agentlink import service, storage
+from . import adapter_protocol
 from .config import HOME, database, load_env, port as configured_port
 from .codex_panel import CodexPanel
 from .codex_rpc import CodexError
@@ -308,7 +309,8 @@ def make_handler(harness):
                 return 200, sessions.collaboration_skill(token)
             if path == "/sessions/claim":
                 return 200, {"task": sessions.claim(token, expected=data.get("expected"),
-                                                    include_skill=data.get("include_skill", False))}
+                                                    include_skill=data.get("include_skill", False),
+                                                    connection_id=data.get("connection_id"))}
             if path == "/sessions/claim/wait-dsh":
                 return 200, sessions.note_waiting_for_dsh(token)
             if path == "/sessions/pending":
@@ -402,6 +404,19 @@ def make_handler(harness):
         def do_POST(self):
             path = urlparse(self.path).path.rstrip("/")
             try:
+                if path.startswith("/adapters/v1/"):
+                    try:
+                        self.panel_guard(write=True)
+                        body = self.read_json(path)
+                        result = adapter_protocol.dispatch(harness.sessions, self.session_token(),
+                                                           path[len("/adapters/v1/"):], body)
+                        return self.respond(200, result)
+                    except adapter_protocol.ProtocolError as exc:
+                        return self.respond(exc.status, {"code": exc.code, "versions": adapter_protocol.VERSIONS})
+                    except PermissionError:
+                        return self.respond(403, {"code": "access_denied"})
+                    except ValueError:
+                        return self.respond(400, {"code": "invalid_request"})
                 data = self.read_json(path)
                 if path.startswith("/tree-panel/api/") and hasattr(self.server, "panel"):
                     return self.respond(*self.panel_post(path, data))

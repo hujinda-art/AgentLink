@@ -4,6 +4,8 @@
 
 [下载 Windows x64 预发布版](https://github.com/hujinda-art/AgentLink/releases/tag/v0.4.0-beta.1) · [配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
+开发者预览分支提供 [ALAP 1.0 适配器协议与实验](docs/alap-v1/README.md)。已发布的 Windows Beta 1 尚未包含该接口。
+
 ## 第一次使用
 
 1. 准备 Windows 10/11 x64、.NET Framework 4.8，安装并登录要用的客户端。使用 Codex 时请确保本机可运行支持 App Server 的 Codex CLI。无需另装 Python。

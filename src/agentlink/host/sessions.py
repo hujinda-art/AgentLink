@@ -11,6 +11,7 @@ from threading import Lock
 from time import time
 from uuid import uuid4
 
+from . import adapter_protocol
 from .session_deadlines import SessionDeadlines
 from .session_recovery import SessionRecovery
 from agentlink.sessions.collaboration_skill import load_session_skill
@@ -109,6 +110,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 CREATE TABLE IF NOT EXISTS agent_sessions (
                     id TEXT PRIMARY KEY, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE
                 );
+            """ + adapter_protocol.TABLE + """
                 CREATE TABLE IF NOT EXISTS agent_session_runtime (
                     session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id),
                     backend TEXT NOT NULL, model_name TEXT, discoverable INTEGER NOT NULL,
@@ -604,6 +606,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                             "scope": _text(item["scope"], "scope", limit=300)})
         with self._transaction() as (db, _):
             session = self._session(db, token)
+            self._require_legacy(db, session)
             if discoverable is None:
                 previous = db.execute(
                     "SELECT discoverable FROM agent_session_runtime WHERE session_id=?", (session,),
@@ -637,20 +640,29 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
             raise ValueError("active 必须是布尔值")
         with self._transaction() as (db, staged):
             session = self._session(db, token)
-            if active:
-                db.execute("INSERT OR IGNORE INTO agent_session_workers VALUES (?)", (session,))
-                self._leases.setdefault(session, {})[lease] = self._clock() + self._presence_ttl
-            else:
-                leases = self._leases.get(session, {})
-                leases.pop(lease, None)
-                if not leases:
-                    self._leases.pop(session, None)
-            if active and db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=? AND automatic=1",
-                                     (session,)).fetchone():
-                self._resume_node(db, staged, session)
-            if not active:
-                self._check_workers(db, staged)
-            return {"presence": self._presence(db, session)}
+            self._require_legacy(db, session)
+            return self._set_presence(db, staged, session, lease, active)
+
+    @staticmethod
+    def _require_legacy(db, session):
+        if db.execute("SELECT 1 FROM adapter_connections WHERE session_id=?", (session,)).fetchone():
+            raise SessionConflict("该会话由 ALAP 管理，请通过适配器协议更新")
+
+    def _set_presence(self, db, staged, session, lease, active):
+        if active:
+            db.execute("INSERT OR IGNORE INTO agent_session_workers VALUES (?)", (session,))
+            self._leases.setdefault(session, {})[lease] = self._clock() + self._presence_ttl
+        else:
+            leases = self._leases.get(session, {})
+            leases.pop(lease, None)
+            if not leases:
+                self._leases.pop(session, None)
+        if active and db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=? AND automatic=1",
+                                 (session,)).fetchone():
+            self._resume_node(db, staged, session)
+        if not active:
+            self._check_workers(db, staged)
+        return {"presence": self._presence(db, session)}
 
     def _presence(self, db, session, known=None):
         result = self._worker_status(db, session, known)
@@ -1400,7 +1412,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
             topology = topology_of(group["graph_id"] if group else None)
         return load_session_skill(topology)
 
-    def claim(self, token, *, expected=None, include_skill=False):
+    def claim(self, token, *, expected=None, include_skill=False, connection_id=None):
         if type(include_skill) is not bool:
             raise ValueError("include_skill 必须为布尔值")
         if expected is not None:
@@ -1410,6 +1422,12 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
             _text(expected["task_id"], "task_id", limit=64)
         with self._transaction() as (db, staged):
             child = self._session(db, token)
+            current = db.execute("SELECT connection_id FROM adapter_connections WHERE session_id=?",
+                                 (child,)).fetchone()
+            if current and current[0] != connection_id:
+                raise SessionConflict("ALAP 连接已变化，请检查当前连接")
+            if current and expected is None:
+                raise ValueError("ALAP 领取必须指定 expected")
             now = self._clock()
             self._expire(db, staged, now)
             if expected is not None and db.execute(
@@ -1570,6 +1588,10 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
 
     def _claimable(self, db, child, expected=None):
         """Use the same eligibility rules for a native wake and its subsequent claim."""
+        adapter = db.execute("SELECT session_id,connection_id,state FROM adapter_connections WHERE session_id=?",
+                             (child,)).fetchone()
+        if adapter and adapter_protocol.state(self, adapter) != "idle":
+            return None
         if db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=?", (child,)).fetchone():
             return None
         if db.execute("SELECT 1 FROM agent_tasks WHERE child_id=? AND status IN ('running','overdue','buffered')",
