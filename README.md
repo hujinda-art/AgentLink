@@ -2,22 +2,92 @@
 
 **让 Codex、DeepSeek Harness 和 OpenCode 中已有的对话在本机协作。**
 
-[下载 Windows x64 预发布版](https://github.com/hujinda-art/AgentLink/releases/tag/v0.5.0-beta.1) · [配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
+[配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
-### 接入其他 Harness
+## 1. 从源码安装并启动
 
-打开「Harness 管理 → 接入其他 Harness」，下载开发包并解压到目标 Agent 的工作区，复制面板提示词给它。要求它根据 [ALAP 1.0 协议](docs/alap-v1/README.md) 实现适配器、配置 Skill 并生成 adapter.json。导入声明后，在目标客户端启动适配器，允许目标会话对面板可见，再点击「检测连接」。只登记声明不会执行插件，也不会自动授权或绑定会话。原生唤醒等能力取决于目标客户端。请只在可信环境使用。
+以下步骤适用于 Windows 10/11 x64 的 PowerShell。准备好 Git 和 Python 3.10 或更高版本（推荐 3.11），并安装、登录要接入的客户端。使用 Codex 时，请确认本机已安装支持 App Server 的 Codex CLI。首次安装需要联网下载 Python 依赖。
 
-## 第一次使用
+**已克隆仓库的用户**直接在包含 `pyproject.toml` 的仓库根目录打开 PowerShell，跳到第二个命令块。尚未克隆时先运行下面两行。
 
-1. 准备 Windows 10/11 x64、.NET Framework 4.8，安装并登录要用的客户端。使用 Codex 时请确保本机可运行支持 App Server 的 Codex CLI。无需另装 Python。
-2. 在发布页的 Assets 下载 **AgentLink.exe**。文件尚未签名，可用同页的 SHA256SUMS.txt 核对完整性。源码压缩包不含 EXE。
-3. 双击启动器，点击「启动并打开工作台」。勾选客户端，预览将写入的文件并确认。已有同名配置时先检查冲突。
-4. 重启刚接入的客户端，打开工作区，点击「重新检测」。收到适配器信号后，点击「完成引导，进入协作面板」。以后可从「Harness 管理」返回。
-5. 添加两个历史会话，按面板提示接入。新建 Tree 协作组，选主会话并保存绑定。确保执行会话在线，需要后台领取时开启自动领取。
-6. 在主会话试一句「请用 Tree 将计算 17 × 23 的任务委托给已绑定的子会话，收到回复后告诉我结果。」核对任务记录中的执行会话和返回值 391。模型调用可能消耗客户端额度。
+```powershell
+git clone https://github.com/hujinda-art/AgentLink.git
+Set-Location AgentLink
+```
+
+创建独立环境、安装当前仓库的代码并打开管理页。无需激活虚拟环境，也无需下载或编译 Windows 安装包。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m agentlink ui
+```
+
+第二行末尾的 `.` 表示当前目录。若系统仅能识别 `py`，且已安装 Python 3.11，可将第一行换成 `py -3.11 -m venv .venv`。
+
+首次启动会自动初始化配置和数据库，并在浏览器打开「Harness 管理」。若浏览器没有弹出，打开终端打印的地址即可。已完成引导的用户会直接进入协作面板，点击顶部的「Harness 管理」即可返回。
+
+> 从旧版 EXE 切换时，先结束正在执行的任务并停止旧服务。接入配置会引用虚拟环境的绝对路径，请保留仓库位置和 `.venv`。如果之前使用过旧版，请在下一步预览并核对接入路径。
+
+## 2. 在 Harness 管理页配置客户端
+
+1. **选择客户端。** 在「接入与更新」中只勾选要使用的客户端。只用一种 Harness 也能让其中两个已有会话协作。管理页不会替你安装客户端。
+2. **检查并写入配置。** 点击「预览更改」，核对文件位置后点击「确认写入」。Codex 会注册 MCP 并安装 Tree、Graph、Hybrid 三份 Skill。DeepSeek Harness 和 OpenCode 会注册各自的插件，按需加载共享 Skill。
+3. **重启并检测。** 完全退出并重新打开刚配置的客户端，进入要协作的工作区，回到网页点击「重新检测」。看到「近 20 秒收到适配器信号」说明适配器近期有活动。尚未接入具体会话时，在线会话数可以为 0。
+4. **进入协作面板。** 点击「完成引导，进入协作面板」。也可以先「跳过配置」，稍后从面板顶部返回。
+
+如果出现「检查失败」或提示接管已有配置，请先查看卡片上的文件路径和原因。使用多服务共享插件或自定义 Skill 时，先确认覆盖会影响哪些服务。可参考[配置与排错](docs/guide.md)。
 
 ![首次配置](docs/setup.png)
+
+## 3. 绑定两个会话并验证第一次委派
+
+1. 点击「新建协作组」，选择「Tree · 层级」。在「添加历史会话」中选择 Harness，搜索已有对话，分别点击「加入侧栏」，选好两个会话后点击「完成」。
+2. 在侧栏勾选 Codex 会话，或对 DeepSeek、OpenCode 会话点击「接入」。**加入侧栏只方便查找，保存绑定后才会建立协作关系。**
+3. 选择「主会话」，布局选「星型 · 直接分派」。如果想在原 Codex 窗口发出委派，将「主会话运行位置」设为「Codex 桌面端」。点击「保存绑定」。
+4. 如果子会话是 Codex，想让它自动接收任务，请在保存后开启「自动领取」。选择桌面端执行时，保持目标对话打开。DeepSeek 和 OpenCode 由各自适配器领取任务。
+5. 在主会话发送下面这条测试指令。模型调用可能消耗客户端额度。
+
+> 请用 Tree 把计算 17 × 23 的任务委托给已绑定的子会话，等它回包后告诉我结果。
+
+在面板的「任务与回包」中确认执行者是选定的子会话、任务已完成，且主会话收到了 **391**。仅凭主会话答对算式无法确认发生过委派。
+
+## 接入其他 Harness
+
+如果客户端没有出现在内置列表中，请使用支持「接入其他 Harness」的版本（从 v0.5.0-beta.1 起提供）。
+
+1. 在「Harness 管理」中找到「接入其他 Harness」，下载开发包并解压到目标 Agent 的工作区。
+2. 点击「复制开发提示词」，发送给目标 Agent，让它依据 [ALAP 1.0 协议](docs/alap-v1/README.md) 实现适配器、配置 Skill 并生成 `adapter.json`。
+3. 点击「导入 adapter.json」登记声明。在目标客户端运行适配器，允许选定会话对面板可见，再点击「检测连接」。导入声明不会执行代码或自动绑定会话，原生唤醒能力取决于目标客户端。
+
+## 日常启动、停止与升级
+
+以后可双击仓库中的 `.venv\Scripts\agentlink-panel.exe`，也可在仓库根目录运行以下任一命令。关闭浏览器后后台服务仍会运行。
+
+```powershell
+# 启动或复用服务并打开面板
+.\.venv\Scripts\python.exe -m agentlink ui
+
+# 查看服务状态和实际地址
+.\.venv\Scripts\python.exe -m agentlink status
+
+# 检查环境、数据库及 Skill
+.\.venv\Scripts\python.exe -m agentlink doctor
+
+# 停止服务
+.\.venv\Scripts\python.exe -m agentlink stop
+```
+
+使用 Git 克隆的用户可在任务结束后执行以下命令升级。重新打开面板后，到「Harness 管理」检查是否需要更新接入并重启客户端。
+
+```powershell
+.\.venv\Scripts\python.exe -m agentlink stop
+git pull --ff-only
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m agentlink ui
+```
+
+默认配置和数据库保存在 `%USERPROFILE%\.agentlink`。卸载前请先在「Harness 管理」卸载受管接入，再停止服务，最后移除虚拟环境。
 
 ## 三种协作方式
 
@@ -30,8 +100,6 @@
 ## Beta 范围
 
 仅供可信的单用户本机测试。支持的接入方式为 Codex 桌面 MCP、DeepSeek Harness 桌面插件和 OpenCode 目录插件。客户端版本、登录状态、原会话写入权和工具权限会影响实际执行。目前尚未完成多台干净电脑上的端到端兼容性验证。请先用非敏感任务试用。
-
-启动器关闭后服务继续运行。卸载前先用「Harness 管理」卸载各接入项，再停止服务。升级、故障排查及从源码构建见[详细指南](docs/guide.md)。
 
 ## 使用许可
 
