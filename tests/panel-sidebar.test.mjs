@@ -46,14 +46,14 @@ test("DeepSeek checks prepare once and unchecks without a second prepare",async(
 
 test("external headings use manifest names; remove targets only the selected instance",async()=>{
   const ui=setup();
-  for (const [id,name] of [["a","MiniMax Code"],["b","Other"],["a","MiniMax Code"]]) {
+  for (const [id,name] of [["a","Example Client"],["b","Other"],["a","Example Client"]]) {
     const idx=String(ui.state.external.size);
     ui.state.external.set("external:"+idx,{backend:"alap:"+id,adapter_name:name,session_id:idx,
       label:"Demo",instance_id:"inst"+idx,native_session_id:"n",catalog_selected:1});
   }
   ui.renderExternal();
   const groups=ui.get("external-sessions").children;
-  assert.deepEqual(groups.filter(e=>e.tag==="h3").map(e=>e.textContent),["MiniMax Code","Other"]);
+  assert.deepEqual(groups.filter(e=>e.tag==="h3").map(e=>e.textContent),["Example Client","Other"]);
   assert.equal(groups[1].children.length,2);
   assert.equal(ui.get("opencode-sessions").children[0].tag,"p");
   const remove=groups[1].children[1].children[1].children[0];

@@ -1,6 +1,5 @@
 # 给当前 Harness 中的编程 Agent
 
-使用支持 MiniMax Code 自动配置的 AgentLink 源码版时，直接在「Harness 管理」导入本包的 alap-v1/mcode/adapter.json，然后去协作面板的「添加历史会话」中选择对话。下方开发步骤用于其他客户端。
 
 请为你当前所在的 Harness 实现一个 AgentLink ALAP 1.0 本地适配器，并在当前用户授权范围内完成协作 Skill 配置和自测。直接编写可运行代码，提供安装、诊断、停用和回滚入口。不要修改 AgentLink Core。此包供本机开发参考，不含 AgentLink 服务。保留原有配置与用户数据。
 

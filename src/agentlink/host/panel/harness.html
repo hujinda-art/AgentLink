@@ -57,7 +57,7 @@
       <details id="prompt-box"><summary>查看开发提示词</summary>
         <textarea readonly rows="5" aria-label="开发提示词" id="adapter-prompt">请读取工作区 AgentLink-Adapter-Kit/START-HERE.md 和 alap-v1/README.md，为当前 Harness 实现 ALAP 1.0 适配器。核实原生能力，在授权范围内安装协作 Skill 并映射真实工具，交付 adapter.json 和回滚方法。只接入我选定的会话，征得同意后设置 discoverable=true。请在本端启动适配器，验证心跳、领取和回包，分别报告实测和未支持的能力。</textarea>
       </details>
-      <p class="muted">导入 MiniMax Code 声明将自动配置 Skill、MCP 与历史发现。请在协作面板的「添加历史会话」中选择会话。其他外部适配器仍需由对应客户端运行。</p>
+      <p class="muted">导入声明后，请在目标客户端运行适配器。支持历史发现的客户端可在协作面板的「添加历史会话」中选择。</p>
       <p id="adapter-note" role="status"></p>
       <div id="adapter-list"></div>
     </section>

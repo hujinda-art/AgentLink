@@ -30,10 +30,10 @@ function panel(harness, card) {
     },
     async api(path,body) {
       if (path.startsWith("history?")) return {sessions:[card]};
-      const source={id:"mcode",instance_id:"demo",online:true,sessions:[card]};
+      const source={id:"example-client",instance_id:"demo",online:true,sessions:[card]};
       if (body) {
         changes.push([path,body.id,body.instance_id,body.native_session_id,body.selected]);
-        state.external.set("example",{backend:"alap:mcode",native_session_id:"native",instance_id:"demo"});
+        state.external.set("example",{backend:"alap:example-client",native_session_id:"native",instance_id:"demo"});
       }
       return {instances:[source]};
     }
@@ -52,9 +52,9 @@ for (const [harness,source] of [["codex","vscode"],["codex",{custom:"app"}],["ds
   });
 }
 test("ALAP selection uses the adapter and instance from the catalog", async()=>{
-  const ui=panel("alap:mcode",{native_session_id:"native",selected:false});
+  const ui=panel("alap:example-client",{native_session_id:"native",selected:false});
   await ui.load();
   await ui.button().onclick();
   await ui.button().onclick();
-  assert.deepEqual(ui.changes,[true,false].map(selected=>["adapters","mcode","demo","native",selected]));
+  assert.deepEqual(ui.changes,[true,false].map(selected=>["adapters","example-client","demo","native",selected]));
 });

@@ -52,7 +52,7 @@
 每隔几秒 POST /adapters/v1/catalog，Authorization 为 Bearer 加实例密钥。请求示例
 
 ~~~json
-{"adapter_id":"mcode","instance_id":"personal","offset":0,"more":false,"sessions":[{"native_session_id":"demo","title":"示例","workspace":"","updated_at_ms":0}]}
+{"adapter_id":"example-client","instance_id":"personal","offset":0,"more":false,"sessions":[{"native_session_id":"demo","title":"示例","workspace":"","updated_at_ms":0}]}
 ~~~
 
 只上传可见会话的元数据，禁止上传正文和凭据。每页不超过 100 条、64 KiB。单实例串行发送，offset 为此前条目数，more 为 true 时继续传下一页，中断后从 0 重发。最后一页原子替换目录，响应 selected 列出用户选中的可用原生 ID。30 秒未更新即视为离线。面板移出后停止轮询该会话，保留本地身份以便再次接入。

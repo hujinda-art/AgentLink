@@ -76,25 +76,17 @@ def process(data):
 def manage_adapter(sessions, data):
     if set(data) == {"action","id","instance_id","native_session_id","selected"} and data["action"] == "select":
         return alap.choose(sessions, data)
-    # Only allowlisted packages can install integrations.
+    # Import declarations as data only.
     if set(data) == {"action", "manifest"} and data["action"] == "import":
         try:
             manifest = alap.validate(alap.Manifest, data["manifest"])
             alap.negotiate(manifest)
         except alap.ProtocolError as exc:
             raise ValueError("请检查 ALAP 声明文件、协议版本和能力组合 (" + exc.code + ")") from None
-        if manifest.id == "mcode":
-            from agentlink.mcode.managed import install
-            install(manifest)
         with sessions._transaction() as (db, _):
             db.execute("""INSERT INTO adapter_manifests VALUES (?,?)
                           ON CONFLICT(id) DO UPDATE SET manifest=excluded.manifest""",
                        (manifest.id, manifest.model_dump_json()))
-            if manifest.id == "mcode":
-                db.execute("INSERT OR IGNORE INTO managed_adapters VALUES (?)", (manifest.id,))
-        if manifest.id == "mcode":
-            sessions.mcode_manager.start()
-            return {"id": manifest.id, "managed": True}
         return {"id": manifest.id}
     if set(data) == {"action", "id"} and data["action"] == "forget" and isinstance(data["id"], str):
         with sessions._transaction() as (db, _):
@@ -106,8 +98,6 @@ def manage_adapter(sessions, data):
                     del catalogs[key]
             db.execute("DELETE FROM managed_adapters WHERE id=?", (data["id"],))
             db.execute("DELETE FROM adapter_manifests WHERE id=?", (data["id"],))
-        if data["id"] == "mcode":
-            sessions.mcode_manager.close()
         return {"removed": True}
     raise ValueError("无效的适配器管理请求")
 

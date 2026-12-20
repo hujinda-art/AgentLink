@@ -238,15 +238,10 @@ byId("adapter-file").onchange = async event => {
     if (file.size > 65536) throw new Error("声明文件不能超过 64 KiB。");
     const manifest = JSON.parse(await file.text());
     if (!manifest?.id || !manifest.name || !manifest.version) throw new Error("请选择独立的 adapter.json 声明。");
-    if (manifest.id === "mcode" && !confirm("导入后将自动配置 MiniMax Code 的 3 份 Skill、MCP 和 Stop 钩子，并随服务同步可见会话标题、目录、ID 和更新时间。继续吗？")) return;
-    if (manifest.id !== "mcode" && !confirm("登记 " + manifest.name + " (" + manifest.id + ") v" + manifest.version +
+    if (!confirm("登记 " + manifest.name + " (" + manifest.id + ") v" + manifest.version +
       "？同一 ID 的声明会被替换。")) return;
-    const result = await adapters({action:"import", manifest});
-    if (result.managed) {
-      adapterNote("MiniMax 已配置，正在读取会话…");
-      await new Promise(resolve=>setTimeout(resolve,1200));
-    }
-    await probe(result.managed ? "MiniMax 已配置。" : "已登记声明。");
+    await adapters({action:"import", manifest});
+    await probe("已登记声明。");
   } catch (e) { adapterNote(e instanceof SyntaxError ? "JSON 格式无效。" : e.message, true); }
 };
 byId("probe").onclick = () => probe();

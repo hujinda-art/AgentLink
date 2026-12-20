@@ -16,7 +16,6 @@ class AdapterTest(unittest.TestCase):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.env = dict(os.environ, AGENTLINK_HOME=home, AGENT_DB_PATH="test.db",
                         AGENT_MODEL_BACKEND="demo", PYTHONUTF8="1",
-                        MINIMAX_HOME=str(Path(home)/".minimax"),
                         AGENTLINK_ADAPTER_HOME=str(Path(home)/"state"))
         self.start()
         self.addCleanup(self.stop)
@@ -57,67 +56,6 @@ class AdapterTest(unittest.TestCase):
 
     def event(self, seq, kind, error=None):
         return self.call("event", dict(connection_id=self.connection, sequence=seq, type=kind), error)
-
-    def test_mcode_managed(self):
-        import sqlite3
-        import time
-        from agentlink.mcode.alap_core import manifest_for
-        root = Path(self.env["MINIMAX_HOME"])
-        def panel(body=None, path="adapters"):
-            req = Request(self.base+"/tree-panel/api/"+path, json.dumps(body).encode() if body else None,
-                {"Content-Type":"application/json","Origin":self.base,"X-AgentLink-Panel":"1"})
-            try:
-                with urlopen(req, timeout=5) as res:
-                    return json.load(res)
-            except HTTPError as exc:
-                if root.exists():
-                    self.fail(exc.read().decode())
-                raise
-        def wait(check):
-            for _ in range(60):
-                if check(panel()):
-                    return
-                time.sleep(.15)
-            self.fail("MiniMax timeout")
-        register = dict(action="import",manifest=manifest_for({}))
-        with self.assertRaises(HTTPError):
-            panel(register)
-        self.assertFalse(root.exists())
-        path = root/"v2/sqlite/runtime-state.sqlite"
-        path.parent.mkdir(parents=True)
-        db=sqlite3.connect(path)
-        db.execute("create table local_runtime_sessions(session_id,title,workspace_dir,updated_at_ms,visibility,archived,session_kind)")
-        db.executemany("insert into local_runtime_sessions values(?,?,?,?,?,?,?)",
-            [(f"demo-{i}",f"对话{i}","work",i,"hidden" if i==0 else "visible",int(i==1),"conversation") for i in range(104)])
-        db.commit()
-        db.close()
-        (root/"mcp.json").write_text('{"mcpServers":{"keep":{}}}')
-        (root/"hooks.json").write_text('{"hooks":{"Stop":[{"hooks":[{"name":"keep"}]}]}}')
-        self.assertTrue(panel(register)["managed"])
-        self.assertTrue(panel(register)["managed"])
-        self.assertEqual(len(list((root/"skills").glob("*/SKILL.md"))),3)
-        self.assertEqual(len(json.loads((root/"hooks.json").read_bytes())["hooks"]["Stop"]),2)
-        servers = json.loads((root/"mcp.json").read_bytes())["mcpServers"]
-        self.assertIn("keep",servers)
-        self.assertEqual(servers["agentlink-alap"]["args"][-1],"agentlink.mcode.alap_mcp_server")
-        wait(lambda x:x["instances"] and x["instances"][0]["online"])
-        self.assertEqual(len(panel()["instances"][0]["sessions"]),102)
-        self.assertFalse(panel()["connections"])
-        select = dict(action="select",id="mcode",instance_id="mcode-local-history",native_session_id="demo-2",selected=True)
-        panel(select)
-        wait(lambda x:x["connections"] and x["connections"][0]["state"]=="idle")
-        ext = panel(path="external-sessions")["sessions"]
-        self.assertEqual(ext[0]["instance_id"],select["instance_id"])
-        self.assertEqual(ext[0]["adapter_name"], "MiniMax Code")
-        self.assertTrue(ext[0]["catalog_selected"])
-        self.stop()
-        self.start()
-        wait(lambda x:x["connections"][0]["state"]=="idle")
-        self.assertEqual(panel(path="external-sessions")["sessions"][0]["session_id"],ext[0]["session_id"])
-        panel(select | dict(selected=False))
-        self.assertFalse(panel(path="external-sessions")["sessions"])
-        panel(dict(action="forget",id="mcode"))
-        self.assertFalse(panel()["instances"])
 
     def test_discovery_select(self):
         def panel(body=None):
@@ -248,8 +186,8 @@ class AdapterTest(unittest.TestCase):
         with urlopen(origin + "/tree-panel/adapter-kit.zip", timeout=5) as response:
             with ZipFile(BytesIO(response.read())) as kit:
                 self.assertIsNone(kit.testzip())
-                from agentlink.mcode.alap_core import manifest_for
-                self.assertEqual(json.loads(kit.read("AgentLink-Adapter-Kit/alap-v1/mcode/adapter.json")), manifest_for({}))
+                self.assertEqual([n for n in kit.namelist() if n.endswith("/adapter.json")], [])
+                self.assertIn("AgentLink-Adapter-Kit/alap-v1/adapter.example.json", kit.namelist())
                 self.assertEqual(sum(n.endswith("/SKILL.md") for n in kit.namelist()), 3)
                 self.assertIn("AgentLink-Adapter-Kit/START-HERE.md", kit.namelist())
         self.post("/tree-panel/api/adapters", "", dict(action="import", manifest=self.manifest), 403)

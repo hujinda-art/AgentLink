@@ -56,19 +56,10 @@ class HarnessHTTPServer(ThreadingHTTPServer):
         self.panel = CodexPanel(harness.sessions, PROJECT, self.server_port, rpc=codex_rpc)
 
     def serve_forever(self, poll_interval=0.5):
-        from agentlink.mcode.managed import Manager, manifest_for
-        self._sessions.mcode_manager = Manager()
-        with self._sessions._transaction() as (db, _):
-            saved = db.execute("SELECT manifest FROM adapter_manifests JOIN managed_adapters USING(id) WHERE id='mcode'").fetchone()
-        if saved and json.loads(saved[0]) == manifest_for({}):
-            self._sessions.mcode_manager.start()
         self.panel.start()
         super().serve_forever(poll_interval=poll_interval)
 
     def server_close(self):
-        manager = getattr(self._sessions, "mcode_manager", None)
-        if manager:
-            manager.close()
         panel = getattr(self, "panel", None)
         if panel is not None:
             panel.close()
