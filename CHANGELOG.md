@@ -1,3 +1,9 @@
+# 未发布的源码更新
+
+- 导入 MiniMax Code 声明后自动配置本地 MCP、Stop 钩子与三份协作 Skill，历史发现随 AgentLink 启停。已导入旧声明的用户需要重新导入一次以确认授权。
+- 通过协作面板的「添加历史会话」选择支持 ALAP 历史发现的客户端。仅为用户选择的会话建立连接，重启后保留选择。
+- 适配器开发包包含 MiniMax Code 声明及实例级发现协议。请按 README 从源码安装。
+
 # AgentLink v0.5.0-beta.1
 
 Windows x64 公开测试版。下载 **AgentLink.exe** 并启动，在「Harness 管理」中找到「接入其他 Harness」。已内置开发包，单独的 AgentLink-Adapter-Kit.zip 可供目标客户端开发时使用。

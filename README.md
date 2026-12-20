@@ -1,6 +1,6 @@
 # AgentLink
 
-**让 Codex、DeepSeek Harness 和 OpenCode 中已有的对话在本机协作。**
+**让 Codex、DeepSeek Harness、OpenCode 和 MiniMax Code 中已有的对话在本机协作。**
 
 [配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
@@ -31,6 +31,8 @@ python -m venv .venv
 
 ## 2. 在 Harness 管理页配置客户端
 
+使用 MiniMax Code 时，请直接前往下方的[声明导入步骤](#minimax-code)。其他三种内置客户端按以下步骤接入。
+
 1. **选择客户端。** 在「接入与更新」中只勾选要使用的客户端。只用一种 Harness 也能让其中两个已有会话协作。管理页不会替你安装客户端。
 2. **检查并写入配置。** 点击「预览更改」，核对文件位置后点击「确认写入」。Codex 会注册 MCP 并安装 Tree、Graph、Hybrid 三份 Skill。DeepSeek Harness 和 OpenCode 会注册各自的插件，按需加载共享 Skill。
 3. **重启并检测。** 完全退出并重新打开刚配置的客户端，进入要协作的工作区，回到网页点击「重新检测」。看到「近 20 秒收到适配器信号」说明适配器近期有活动。尚未接入具体会话时，在线会话数可以为 0。
@@ -51,6 +53,12 @@ python -m venv .venv
 > 请用 Tree 把计算 17 × 23 的任务委托给已绑定的子会话，等它回包后告诉我结果。
 
 在面板的「任务与回包」中确认执行者是选定的子会话、任务已完成，且主会话收到了 **391**。仅凭主会话答对算式无法确认发生过委派。
+
+## MiniMax Code
+
+先在 MiniMax Code 创建至少一条可见会话。打开 AgentLink 的「Harness 管理 → 接入其他 Harness」，导入 [MiniMax 声明](docs/alap-v1/mcode/adapter.json) 并确认。文件在仓库的 `docs/alap-v1/mcode/adapter.json`，也可从管理页下载开发包并解压，在 `alap-v1/mcode/` 中找到。旧版已登记过此声明的用户需重新导入一次。AgentLink 从当前用户的 `.minimax` 或 `MINIMAX_HOME` 定位客户端，安装三份协作 Skill 并合并 MCP 和 Stop 钩子。首次安装后可重启 MiniMax 让已打开的会话加载新工具。
+
+回到协作面板，点击「添加历史会话」，选择 MiniMax Code，搜索标题或工作目录，点击「接入侧栏」。勾选节点并保存绑定。AgentLink 启动时自动恢复历史发现，只为选中的会话创建连接。解除绑定后可在同一列表移出。移除声明会停止同步，保留已写入的客户端配置。历史发现只同步可见、未归档会话的元数据。原生任务投递依赖 Stop 钩子，空闲窗口不保证自动开始新回合。
 
 ## 接入其他 Harness
 

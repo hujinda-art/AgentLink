@@ -148,6 +148,10 @@
       "minimum": 0,
       "title": "Generation",
       "type": "integer"
+    },
+    "discovery_key": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9]{32,80}$"
     }
   },
   "required": [

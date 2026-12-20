@@ -44,3 +44,17 @@
     python -m unittest discover -s tests -p test_adapter_protocol.py -v
 
 测试用临时数据库启动真实 HTTP 宿主，以虚构的 lab-editor 模拟第四种 Harness，使用旧接口创建上级并验证中文任务闭环、并发领取、重复提交、版本协商、跨实例身份和重启恢复。无需模型密钥。此实验没有启动真实的第四款桌面客户端。
+
+## 可选的实例级历史发现
+
+先在管理页导入支持 session_discovery 的声明。实例生成并保存 32 至 80 位随机 ASCII 字母数字密钥（建议 32 字节随机值转 hex），首次使用时本机服务按 adapter_id 与 instance_id 固定密钥摘要。该密钥只用于目录，不能代替会话令牌。
+
+每隔几秒 POST /adapters/v1/catalog，Authorization 为 Bearer 加实例密钥。请求示例
+
+~~~json
+{"adapter_id":"mcode","instance_id":"personal","offset":0,"more":false,"sessions":[{"native_session_id":"demo","title":"示例","workspace":"","updated_at_ms":0}]}
+~~~
+
+只上传可见会话的元数据，禁止上传正文和凭据。每页不超过 100 条、64 KiB。单实例串行发送，offset 为此前条目数，more 为 true 时继续传下一页，中断后从 0 重发。最后一页原子替换目录，响应 selected 列出用户选中的可用原生 ID。30 秒未更新即视为离线。面板移出后停止轮询该会话，保留本地身份以便再次接入。
+
+每个选中项分别登记 /sessions 并保存自己的令牌。/adapters/v1/connect 用会话令牌认证，正文另带 discovery_key 为实例密钥。沿用原 generation、事件和续租流程。传统单会话适配器使用独立 instance_id，无需目录握手。

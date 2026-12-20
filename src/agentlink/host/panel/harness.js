@@ -184,7 +184,7 @@ async function probe(notice = "") {
   const button = byId("probe");
   button.disabled = true;
   try {
-    const {manifests, connections} = await adapters();
+    const {manifests, connections, instances = []} = await adapters();
     const list = byId("adapter-list");
     list.replaceChildren();
     for (const m of manifests) {
@@ -198,6 +198,16 @@ async function probe(notice = "") {
       line.append(node("b", m.name + " · " + m.id + " v" + m.version),
         node("span", "Skill · " + m.skill_mode, "muted"), remove);
       list.append(line);
+      const sources = instances.filter(i => i.id === m.id);
+      if (m.capabilities.session_discovery) {
+        const online = sources.some(i => i.online);
+        const count = sources.reduce((n,i) => n+i.sessions.filter(x=>!x.unavailable).length, 0);
+        const summary = node("div", "", "adapter-line");
+        const link = node("a", "前往协作面板选择会话", "quiet");
+        link.href = "/tree-panel";
+        summary.append(node("b", online ? "在线 · 可用历史会话 " + count : "等待适配器连接"), link);
+        list.append(summary);
+      }
     }
     const labels = {unknown:"等待就绪",idle:"空闲",busy:"忙碌",error:"异常",offline:"离线"};
     for (const c of connections) {
@@ -210,7 +220,7 @@ async function probe(notice = "") {
     }
     const online = connections.filter(c => c.state !== "offline").length;
     adapterNote(notice + (connections.length ? "已连接 " + online + " / " + connections.length +
-      " 个可见会话，连接状态不代表已完成任务验证。" : "尚未检测到可见的 ALAP 会话。"));
+      " 个可见会话，连接状态不代表已完成任务验证。" : instances.some(i => i.online) ? "适配器在线，请在协作面板点击「添加历史会话」。" : "尚未检测到可见的 ALAP 会话。"));
   } catch (e) { adapterNote(e.message, true); }
   finally { button.disabled = false; }
 }
@@ -228,10 +238,15 @@ byId("adapter-file").onchange = async event => {
     if (file.size > 65536) throw new Error("声明文件不能超过 64 KiB。");
     const manifest = JSON.parse(await file.text());
     if (!manifest?.id || !manifest.name || !manifest.version) throw new Error("请选择独立的 adapter.json 声明。");
-    if (!confirm("登记 " + manifest.name + " (" + manifest.id + ") v" + manifest.version +
+    if (manifest.id === "mcode" && !confirm("导入后将自动配置 MiniMax Code 的 3 份 Skill、MCP 和 Stop 钩子，并随服务同步可见会话标题、目录、ID 和更新时间。继续吗？")) return;
+    if (manifest.id !== "mcode" && !confirm("登记 " + manifest.name + " (" + manifest.id + ") v" + manifest.version +
       "？同一 ID 的声明会被替换。")) return;
-    await adapters({action:"import", manifest});
-    await probe("已登记声明。");
+    const result = await adapters({action:"import", manifest});
+    if (result.managed) {
+      adapterNote("MiniMax 已配置，正在读取会话…");
+      await new Promise(resolve=>setTimeout(resolve,1200));
+    }
+    await probe(result.managed ? "MiniMax 已配置。" : "已登记声明。");
   } catch (e) { adapterNote(e instanceof SyntaxError ? "JSON 格式无效。" : e.message, true); }
 };
 byId("probe").onclick = () => probe();

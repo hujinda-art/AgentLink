@@ -337,10 +337,11 @@ class CodexPanel:
         with self.sessions._transaction() as (db, _):
             rows = db.execute(
                 """SELECT s.id AS session_id,s.label,s.token_hash,r.backend,r.model_name,r.workspace,
-                          r.native_session_id,r.native_title,r.native_preview,m.root_id,
+                          r.native_session_id,r.native_title,r.native_preview,m.root_id,a.instance_id,
                           EXISTS(SELECT 1 FROM agent_bindings b WHERE b.active=1
                                  AND (b.parent_id=s.id OR b.child_id=s.id)) AND m.root_id IS NULL AS bound
                    FROM agent_session_runtime r JOIN agent_sessions s ON s.id=r.session_id
+                   LEFT JOIN adapter_connections a ON a.session_id=s.id
                    LEFT JOIN codex_tree_sessions c ON c.session_id=s.id
                    LEFT JOIN agent_session_tree_members m ON m.session_id=s.id
                    WHERE r.discoverable=1 AND c.session_id IS NULL ORDER BY s.label,s.id"""

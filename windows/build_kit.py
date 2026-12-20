@@ -12,7 +12,7 @@ def build(target):
              "reference/server.py": pkg / "host/server.py",
              "reference/tree_task_tools.mjs": pkg / "host/tree_task_tools.mjs",
              "reference/test_adapter_protocol.py": root / "tests/test_adapter_protocol.py"}
-    for name in ("README.md", "adapter.example.json", "connect.example.json",
+    for name in ("README.md", "mcode/adapter.json", "adapter.example.json", "connect.example.json",
                  "Manifest.schema.json", "Connect.schema.json", "NativeSession.schema.json", "Event.schema.json"):
         files["alap-v1/" + name] = docs / name
     for kind in ("tree", "graph", "hybrid"):

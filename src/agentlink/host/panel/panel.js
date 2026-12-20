@@ -42,7 +42,7 @@ function note(message, error = false) {
 
 async function api(path, body) {
   const reply = await fetch("/tree-panel/api/" + path, body === undefined ? {} : {
-    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body),
+    method: "POST", headers: {"Content-Type": "application/json", "X-AgentLink-Panel":"1"}, body: JSON.stringify(body),
   });
   const data = await reply.json();
   if (!reply.ok) throw new Error(data.error || "请求失败");
@@ -928,6 +928,36 @@ function renderHistory() {
   for (const card of history.rows.values()) {
     const row = element("div", "", "external-entry");
     const button = element("button", "", "quiet outline");
+    if (card.source) {
+      button.type = "button";
+      button.textContent = card.selected ? "移出侧栏" : "接入侧栏";
+      button.onclick = async () => {
+        button.disabled = true;
+        const status = get("history-status");
+        try {
+          const selected = !card.selected;
+          await api("adapters", {action:"select", ...card.source, native_session_id:card.native_session_id, selected});
+          card.selected = selected;
+          button.textContent = selected ? "移出侧栏" : "接入侧栏";
+          status.textContent = selected ? "正在连接原会话…" : "已移出侧栏";
+          for (let i=0; i<12; i++) {
+            await loadExternal();
+            if (!selected) break;
+            if ([...state.external.values()].some(n => n.backend === "alap:" + card.source.id &&
+                n.native_session_id === card.native_session_id && n.instance_id === card.source.instance_id)) {
+              status.textContent = "已接入，请在侧栏勾选并保存绑定。";
+              break;
+            }
+            if (i === 11) status.textContent = "选择已保存，等待适配器连接。请稍后刷新外部节点。";
+            else await new Promise(resolve => setTimeout(resolve, 500));
+          }
+        } catch (err) { status.textContent = err.message; }
+        finally { button.disabled = false; }
+      };
+      row.append(historyDetails(card), button);
+      list.append(row);
+      continue;
+    }
     const key = favoriteKey(history.harness, card.native_session_id);
     const harness = history.harness;
     const update = () => {
@@ -966,6 +996,24 @@ async function loadHistory(more = false) {
   if (history.search) query.set("search", history.search);
   if (more && history.cursor) query.set("cursor", history.cursor);
   try {
+    if (history.harness.startsWith("alap:")) {
+      const {instances} = await api("adapters");
+      if (request !== history.request) return;
+      const id = history.harness.slice(5);
+      const sources = instances.filter(i => i.id === id);
+      for (const source of sources) {
+        for (const card of source.sessions) {
+          if (!(card.title + " " + (card.workspace || "")).toLowerCase().includes(history.search.toLowerCase())) continue;
+          history.rows.set(JSON.stringify([source.instance_id,card.native_session_id]), {
+            ...card, source:{id, instance_id:source.instance_id}, updated_at:card.updated_at_ms/1000,
+            title:sources.length > 1 ? source.instance_id + " · " + card.title : card.title
+          });
+        }
+      }
+      status.textContent = sources.some(i => i.online) ? "找到 " + history.rows.size + " 条会话，接入后可在侧栏绑定。" :
+        "正在等待适配器上报，请稍后点击搜索刷新，或在 Harness 管理中检查连接。";
+      return;
+    }
     const result = await api("history?" + query);
     if (request !== history.request) return;
     for (const card of result.sessions) history.rows.set(card.native_session_id, card);
@@ -1113,8 +1161,18 @@ get("refresh-external").addEventListener("click", async () => {
   await loadExternal();
   await Promise.all([loadDshDesktop(), refreshTitles()]);
 });
-get("open-history").addEventListener("click", () => {
+get("open-history").addEventListener("click", async () => {
   get("history-dialog").showModal();
+  const select = get("history-harness");
+  try {
+    const {manifests} = await api("adapters");
+    const previous = select.value;
+    for (const option of [...select.options]) if (option.value.startsWith("alap:")) option.remove();
+    for (const manifest of manifests) {
+      if (manifest.capabilities.session_discovery) select.add(new Option(manifest.name, "alap:" + manifest.id));
+    }
+    if ([...select.options].some(o => o.value === previous)) select.value = previous;
+  } catch (err) { note(err.message, true); }
   void loadHistory();
 });
 get("history-harness").addEventListener("change", () => loadHistory());
