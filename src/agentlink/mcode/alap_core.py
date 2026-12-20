@@ -115,7 +115,7 @@ INVOCATION = (
     + "、".join(CANONICAL_TOOLS)
     + "。用 tree_claim_task 取任务、用 tree_return_task 回传、用 tree_load_skill 读共享 Skill；"
     "拓扑用 tree_list_children 或 graph_get，任务状态用 graph_task_status。"
-    "ALAP 模式下任务已由适配器领取并通过 tree_fetch_task 交付，直接按 task.skill.body 执行，"
+    "ALAP 模式下任务已由适配器领取并通过 alap_fetch_task 交付，直接按 task.skill.body 执行，"
     "不要再调用 tree_claim_task 重复领取。"
 )
 

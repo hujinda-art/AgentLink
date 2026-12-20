@@ -17,7 +17,7 @@ from .alap_core import Store, history_store
 
 MESSAGE = (
     "[AgentLink ALAP] 上级派来一项委派任务（task_id=%s, attempt=%s, stage=%s）。"
-    "请调用 tree_fetch_task 取回任务正文与共享 Skill，按 task.skill.body 的要求执行，"
+    "请调用 alap_fetch_task 取回任务正文与共享 Skill，按 task.skill.body 的要求执行，"
     "完成后调用 tree_return_task 回传结果；用 tree_load_skill 可再次读取共享 Skill。"
 )
 

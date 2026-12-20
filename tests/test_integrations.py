@@ -82,7 +82,7 @@ class ClientInstallerTests(unittest.TestCase):
         self.cli("install", "--all")
         self.assertEqual(self.cli("integrations").count("配置正常"), 3)
         self.assertIn("无需修改", self.cli("install", "--all"))
-        servers = tomlkit.loads(self.cfg.read_text())["mcp_servers"]
+        servers = tomlkit.loads(self.cfg.read_text(encoding="utf-8"))["mcp_servers"]
         self.assertEqual(servers["other"]["command"], "other")
         mcp = servers["tree_desktop"]
         self.assertEqual(mcp["command"], sys.executable)
