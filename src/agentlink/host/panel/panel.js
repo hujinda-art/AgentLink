@@ -63,15 +63,47 @@ function isExternal(key) {
 
 function title(key) {
   const node = state.external.get(key);
-  return nativeTitles.get(favoriteKey("codex", key)) || externalTitle(node) || state.threads.get(key)?.title || node?.label || currentGroup()?.members
+  return displayName("codex", key) || externalTitle(node) || state.threads.get(key)?.title || node?.label || currentGroup()?.members
     .find(member => memberKey(member) === key)?.label || key;
 }
 
+const nodeNames = new Map();
 const nativeTitles = new Map();
+function displayName(harness, id, original) {
+  return nodeNames.get(favoriteKey(harness, id)) || nativeTitles.get(favoriteKey(harness, id)) || original;
+}
+
+function renameButton(harness, id, current) {
+  const button = element("button", "改名", "quiet");
+  button.type = "button";
+  button.setAttribute("aria-label", "修改 " + current + " 的节点名称");
+  button.addEventListener("click", () => {
+    const label = window.prompt("设置 AgentLink 节点名称（不修改原会话标题，最多 100 字）", current)?.trim();
+    if (!label || label === current) return;
+    return action(async () => {
+      if (harness === "external") {
+        await api("external-sessions/rename", {session_id:id, label});
+      } else {
+        await api("session-names", {harness, native_session_id:id, label});
+      }
+      nodeNames.set(favoriteKey(harness, id), label);
+      state.groups = (await api("groups")).groups;
+      renderGroups();
+      renderThreads();
+      renderDshDesktop();
+      renderExternal();
+      renderTasks();
+      note("已更新 AgentLink 节点名称");
+    });
+  });
+  return button;
+}
 function externalTitle(node) {
-  if (!node?.native_session_id) return "";
+  if (!node) return "";
+  if (nodeNames.has("external:" + node.session_id)) return nodeNames.get("external:" + node.session_id);
+  if (!node.native_session_id) return "";
   const harness = node.backend === "deepseek-harness" ? "dsh" : node.backend;
-  return nativeTitles.get(favoriteKey(harness, node.native_session_id)) || node.native_title;
+  return displayName(harness, node.native_session_id, node.native_title);
 }
 
 function favoriteKey(harness, id) {
@@ -223,8 +255,22 @@ function threadEntry(thread) {
 }
 
 function renderExternal() {
-  const list = get("external-sessions");
+  const list = get("opencode-sessions");
+  const external = get("external-sessions");
+  const sections = new Map();
   list.replaceChildren();
+  external.replaceChildren();
+  function section(node) {
+    if (node.backend === "opencode") return list;
+    const backend = node.backend || "外部 Harness";
+    if (!sections.has(backend)) {
+      const title = node.adapter_name || backend.replace(/^alap:/, "");
+      const rows = element("div", "", "threads");
+      external.append(element("h3", title, "thread-group"), rows);
+      sections.set(backend, rows);
+    }
+    return sections.get(backend);
+  }
   const members = sidebarMembers();
   const opencode = new Map(favorites("opencode").map(card => [card.native_session_id, card]));
   const nodes = new Map([...state.external].filter(([key, node]) => node.backend !== "deepseek-harness" &&
@@ -240,8 +286,7 @@ function renderExternal() {
   const ordered = [...nodes].sort(([, a], [, b]) =>
     Number(b.presence?.status === "online") - Number(a.presence?.status === "online"));
   for (const [key, node] of ordered) {
-    const isOpenCode = node.backend === "opencode";
-    const row = isOpenCode ? element("div", "", "entry history-card") : element("label", "", "entry");
+    const row = element("label", "", "entry");
     const check = element("input");
     check.type = "checkbox";
     check.checked = state.selected.includes(key);
@@ -252,7 +297,7 @@ function renderExternal() {
     const presence = presenceLabels[node.presence?.status] || member?.connection.state;
     const displayTitle = externalTitle(node) || node.label;
     details.append(element("strong", displayTitle, "entry-title"),
-      element("small", [node.backend, presence, "节点 ID " + node.session_id.slice(-8)].filter(Boolean).join(" · ")));
+      element("small", [presence, "节点 ID " + node.session_id.slice(-8)].filter(Boolean).join(" · ")));
     if (node.label !== displayTitle || (!node.native_title && node.native_preview && displayTitle === node.label)) {
       const text = node.label !== displayTitle ? "Tree 节点名 · " + node.label : "首条消息 · " + node.native_preview;
       const caption = element("small", text, "entry-title");
@@ -268,66 +313,57 @@ function renderExternal() {
       details.append(element("small", "尚未上报原会话 ID"));
     }
     if (unavailable) details.append(element("small", node.bound ? "已有独立绑定" : "已在其他协作组"));
-    if (!isOpenCode) {
-      check.addEventListener("change", () => chooseMember(key, check.checked));
-      row.append(check);
-    }
-    row.append(details);
+    check.setAttribute("aria-label", "选择 " + displayTitle);
+    check.addEventListener("change", () => {
+      if (state.busy) { check.checked = state.selected.includes(key); return; }
+      chooseMember(key, check.checked);
+      renderExternal();
+    });
+    row.append(check, details);
     const entry = element("div", "", "external-entry");
     entry.append(row);
     if (state.external.has(key)) {
       const actions = element("div", "", "external-actions");
-      if (isOpenCode) {
-        const selected = state.selected.includes(key);
-        const status = selected ? (member ? "已绑定" : "待接入 · 保存后绑定") :
-          (member ? "待移出 · 保存后解除绑定" : "未绑定");
-        details.append(element("small", status));
-        const label = fixedRoot(key) ? "主会话" : selected ? "移出" : member ? "选回" : "接入";
-        const toggle = element("button", label, "quiet outline");
-        toggle.type = "button";
-        toggle.disabled = fixedRoot(key) || (!selected && Boolean(unavailable));
-        toggle.setAttribute("aria-label", label + " " + node.label);
-        toggle.addEventListener("click", () => {
-          if (state.busy) return;
-          chooseMember(key, !selected);
-          renderExternal();
-          note(selected ? (member ? "待移出。保存绑定后生效。" : "已取消接入") :
-            (member ? "已选回当前协作组" : "已选中 OpenCode 会话，请保存绑定"));
-        });
-        actions.append(toggle);
-      }
-      const rename = element("button", "改名", "quiet");
-      rename.type = "button";
-      rename.setAttribute("aria-label", "修改 " + node.label + " 名称");
-      rename.addEventListener("click", () => {
-        const label = window.prompt("输入容易辨认的节点名称", node.label)?.trim();
-        if (!label || label === node.label) return;
-        action(async () => {
-          await api("external-sessions/rename", {session_id: node.session_id, label});
-          state.groups = (await api("groups")).groups;
+      if (node.catalog_selected && node.backend.startsWith("alap:")) {
+        const remove = element("button", "取消常用", "quiet");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "取消常用 " + displayTitle);
+        remove.addEventListener("click", () => action(async () => {
+          if (node.root_id || node.bound || member) {
+            throw new Error("请先从协作组移出该会话并保存绑定，再取消常用。");
+          }
+          await api("adapters", {action:"select", id:node.backend.slice(5), instance_id:node.instance_id,
+            native_session_id:node.native_session_id, selected:false});
+          if (state.selected.includes(key)) chooseMember(key, false);
           await loadExternal();
-          note("已更新节点名称");
-        });
-      });
-      actions.append(rename);
+          note("已取消常用，原会话仍保留在历史记录中。");
+        }));
+        actions.append(remove);
+      }
+      actions.append(node.backend === "opencode" && node.native_session_id
+        ? renameButton("opencode", node.native_session_id, displayTitle)
+        : renameButton("external", node.session_id, displayTitle));
       const favorite = node.backend === "opencode" && opencode.get(node.native_session_id);
       if (favorite) actions.append(removeFavoriteButton("opencode", favorite));
       entry.append(actions);
     }
-    list.append(entry);
+    section(node).append(entry);
   }
   for (const card of opencode.values()) {
     if (registered.has(card.native_session_id)) continue;
     const entry = element("div", "", "external-entry");
-    const details = historyDetails({...card, title: nativeTitles.get(favoriteKey("opencode", card.native_session_id)) || card.title});
-    details.append(element("small", "接入后可保存绑定。"));
-    const actions = element("div", "", "external-actions");
-    const attach = element("button", "接入", "quiet outline");
-    attach.type = "button";
-    attach.setAttribute("aria-label", "接入 " + (card.title || card.native_session_id));
-    attach.addEventListener("click", () => action(async () => {
+    const name = displayName("opencode", card.native_session_id, card.title);
+    const details = historyDetails({...card, title:name});
+    details.className = "";
+    const row = element("label", "", "entry");
+    const attach = element("input");
+    attach.type = "checkbox";
+    attach.setAttribute("aria-label", "选择 " + (card.title || card.native_session_id));
+    row.append(attach, details);
+    attach.addEventListener("change", () => {
+      if (!attach.checked || state.busy) { attach.checked = false; return; }
       attach.disabled = true;
-      try {
+      return action(async () => {
         const prepared = await api("opencode-sessions/prepare", {native_session_id: card.native_session_id});
         const sessions = await api("external-sessions");
         state.external = new Map(sessions.sessions.map(node => [externalPrefix + node.session_id, node]));
@@ -340,15 +376,14 @@ function renderExternal() {
         if (!state.selected.includes(key)) chooseMember(key, true);
         renderExternal();
         note("已选中 OpenCode 会话，请保存绑定。");
-      } finally {
-        attach.disabled = false;
-      }
-    }));
-    actions.append(attach, removeFavoriteButton("opencode", card));
-    entry.append(details, actions);
+      }).finally(() => { attach.checked = false; attach.disabled = false; });
+    });
+    const actions = element("div", "", "external-actions");
+    actions.append(removeFavoriteButton("opencode", card), renameButton("opencode", card.native_session_id, name));
+    entry.append(row, actions);
     list.append(entry);
   }
-  if (!list.childElementCount) list.append(placeholder("暂无已添加的 OpenCode 会话或外部节点。"));
+  if (!list.childElementCount) list.append(placeholder("暂无已添加的 OpenCode 会话。"));
 }
 
 function dshSidebarCards() {
@@ -375,8 +410,9 @@ function renderDshDesktop() {
   if (!cards.size) list.append(placeholder("暂无已添加的 DeepSeek 会话。"));
   for (const session of cards.values()) {
     const card = element("div", "", "external-entry");
-    const details = element("div", "", "entry dsh-desktop-entry");
-    const title = nativeTitles.get(favoriteKey("dsh", session.native_session_id)) || session.title || session.preview || "未命名 DeepSeek 对话";
+    const row = element("label", "", "entry");
+    const details = element("div");
+    const title = displayName("dsh", session.native_session_id, session.title) || session.preview || "未命名 DeepSeek 对话";
     const writer = {busy: "BUSY · 写入锁被持有", ready: "未检测到写入锁", unknown: "占用状态待确认"};
     const heading = element("strong", title, "entry-title");
     heading.title = title;
@@ -393,12 +429,12 @@ function renderDshDesktop() {
         (chosen ? "待接入 · 保存后绑定" : "未绑定");
       details.append(element("small", status));
     }
-    const label = fixedRoot(key) ? "主会话" : chosen ? "移出" : saved ? "选回" : "接入";
-    const select = element("button", label, "quiet outline");
-    select.type = "button";
-    select.disabled = fixedRoot(key) || (!chosen && (session.available === false || Boolean(unavailable)));
-    select.setAttribute("aria-label", label + " " + title);
-    select.addEventListener("click", () => action(async () => {
+    const select = element("input");
+    select.type = "checkbox";
+    select.checked = chosen;
+    select.disabled = state.busy || fixedRoot(key) || (!chosen && (session.available === false || Boolean(unavailable)));
+    select.setAttribute("aria-label", "选择 " + title);
+    select.addEventListener("change", () => action(async () => {
       if (chosen) {
         state.dshToStart.delete(session.session_id);
         chooseMember(key, false);
@@ -419,10 +455,11 @@ function renderDshDesktop() {
       note("已选中 DeepSeek 对话，请保存绑定");
     }));
     const actions = element("div", "", "external-actions");
-    actions.append(select);
+    row.append(select, details);
     if (state.favorites.has(favoriteKey("dsh", session.native_session_id))) {
       actions.append(removeFavoriteButton("dsh", session));
     }
+    actions.append(renameButton("dsh", session.native_session_id, title));
     if (session.root_id && session.root_id === state.active && session.launch && session.available !== false) {
       const starting = session.launch === "starting";
       const launch = element("button", starting ? "启动中" : "启动适配器", "quiet outline");
@@ -435,7 +472,7 @@ function renderDshDesktop() {
       }));
       actions.append(launch);
     }
-    card.append(details, actions);
+    card.append(row, actions);
     list.append(card);
   }
 }
@@ -450,8 +487,12 @@ function renderThreads() {
   if (!cards.size) list.append(placeholder("暂无已添加的 Codex 会话。"));
   for (const [id, card] of cards) {
     const row = element("div", "", "external-entry");
-    row.append(threadEntry({...card, title: nativeTitles.get(favoriteKey("codex", id)) || card.title}));
-    if (state.favorites.has(favoriteKey("codex", id))) row.append(removeFavoriteButton("codex", card));
+    const name = displayName("codex", id, card.title);
+    row.append(threadEntry({...card, title:name}));
+    const actions = element("div", "", "external-actions");
+    if (state.favorites.has(favoriteKey("codex", id))) actions.append(removeFavoriteButton("codex", card));
+    actions.append(renameButton("codex", id, name));
+    row.append(actions);
     list.append(row);
   }
 }
@@ -928,7 +969,8 @@ function renderHistory() {
   for (const card of history.rows.values()) {
     const row = element("div", "", "external-entry");
     const button = element("button", "", "quiet outline");
-    if (card.source) {
+    if (history.harness.startsWith("alap:")) {
+      const {id, instance_id} = card.alapSource;
       button.type = "button";
       button.textContent = card.selected ? "移出侧栏" : "接入侧栏";
       button.onclick = async () => {
@@ -936,15 +978,15 @@ function renderHistory() {
         const status = get("history-status");
         try {
           const selected = !card.selected;
-          await api("adapters", {action:"select", ...card.source, native_session_id:card.native_session_id, selected});
+          await api("adapters", {action:"select", id, instance_id, native_session_id:card.native_session_id, selected});
           card.selected = selected;
           button.textContent = selected ? "移出侧栏" : "接入侧栏";
           status.textContent = selected ? "正在连接原会话…" : "已移出侧栏";
           for (let i=0; i<12; i++) {
             await loadExternal();
             if (!selected) break;
-            if ([...state.external.values()].some(n => n.backend === "alap:" + card.source.id &&
-                n.native_session_id === card.native_session_id && n.instance_id === card.source.instance_id)) {
+            if ([...state.external.values()].some(n => n.backend === "alap:" + id &&
+                n.native_session_id === card.native_session_id && n.instance_id === instance_id)) {
               status.textContent = "已接入，请在侧栏勾选并保存绑定。";
               break;
             }
@@ -1005,7 +1047,7 @@ async function loadHistory(more = false) {
         for (const card of source.sessions) {
           if (!(card.title + " " + (card.workspace || "")).toLowerCase().includes(history.search.toLowerCase())) continue;
           history.rows.set(JSON.stringify([source.instance_id,card.native_session_id]), {
-            ...card, source:{id, instance_id:source.instance_id}, updated_at:card.updated_at_ms/1000,
+            ...card, alapSource:{id, instance_id:source.instance_id}, updated_at:card.updated_at_ms/1000,
             title:sources.length > 1 ? source.instance_id + " · " + card.title : card.title
           });
         }
@@ -1031,12 +1073,17 @@ async function loadHistory(more = false) {
 
 async function loadExternal() {
   try {
-    const {sessions} = await api("external-sessions");
+    const {sessions, names = {}} = await api("external-sessions");
+    nodeNames.clear();
+    for (const [key, label] of Object.entries(names)) nodeNames.set(key, label);
+    renderThreads();
     state.external = new Map(sessions.map(node => [externalPrefix + node.session_id, node]));
     renderExternal();
     renderDshDesktop();
-    drawTree();
+    renderGroups();
+    renderEditor();
   } catch {
+    get("opencode-sessions").replaceChildren(placeholder("无法读取 OpenCode 会话。"));
     get("external-sessions").replaceChildren(placeholder("无法读取外部节点列表。请确认已启动新版 Tree 服务。"));
   }
 }

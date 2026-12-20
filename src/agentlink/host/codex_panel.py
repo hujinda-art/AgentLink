@@ -216,7 +216,7 @@ class CodexPanel:
                     continue
                 session, token = uuid4().hex, secrets.token_urlsafe(32)
                 db.execute("INSERT INTO agent_sessions VALUES (?,?,?)",
-                           (session, cards[thread]["title"][:100], _digest(token)))
+                           (session, self._node_label(db, "codex", thread, cards[thread]["title"][:100]), _digest(token)))
                 db.execute("INSERT INTO codex_tree_sessions VALUES (?,?,?)", (thread, session, token))
                 members[thread] = session
             for thread, session in members.items():
@@ -338,6 +338,10 @@ class CodexPanel:
             rows = db.execute(
                 """SELECT s.id AS session_id,s.label,s.token_hash,r.backend,r.model_name,r.workspace,
                           r.native_session_id,r.native_title,r.native_preview,m.root_id,a.instance_id,
+                          json_extract(a.manifest,'$.name') AS adapter_name,
+                          EXISTS(SELECT 1 FROM adapter_choices choice
+                                 WHERE choice.adapter_id=a.adapter_id AND choice.instance_id=a.instance_id
+                                 AND choice.native_id=a.native_id) AS catalog_selected,
                           EXISTS(SELECT 1 FROM agent_bindings b WHERE b.active=1
                                  AND (b.parent_id=s.id OR b.child_id=s.id)) AND m.root_id IS NULL AS bound
                    FROM agent_session_runtime r JOIN agent_sessions s ON s.id=r.session_id
@@ -425,7 +429,7 @@ class CodexPanel:
                     return {"session_id": session, "desktop_native": True}
                 return {"session_id": session}
             session, token = uuid4().hex, secrets.token_urlsafe(32)
-            label = (card.get("title") or "DeepSeek 对话 " + native[-8:])[:100]
+            label = self._node_label(db, "dsh", native, (card.get("title") or "DeepSeek 对话 " + native[-8:])[:100])
             db.execute("INSERT INTO agent_sessions VALUES (?,?,?)", (session, label, _digest(token)))
             db.execute(
                 """INSERT INTO agent_session_runtime(session_id,backend,discoverable,workspace,native_session_id,
@@ -479,6 +483,7 @@ class CodexPanel:
                     raise SessionConflict("这个 OpenCode 原会话已登记为未公开节点")
                 return {"session_id": existing["session_id"]}
             session, token = uuid4().hex, secrets.token_urlsafe(32)
+            label = self._node_label(db, "opencode", native, label)
             db.execute("INSERT INTO agent_sessions VALUES (?,?,?)", (session, label, _digest(token)))
             db.execute(
                 """INSERT INTO agent_session_runtime(session_id,backend,model_name,discoverable,workspace,
@@ -495,6 +500,34 @@ class CodexPanel:
             })
         return {"session_id": session}
 
+    @staticmethod
+    def _node_label(db, harness, native, fallback):
+        row = db.execute("SELECT label FROM panel_node_names WHERE harness=? AND native_id=?",
+                         (harness, native)).fetchone()
+        return row[0] if row else fallback
+
+    def node_names(self):
+        with self.sessions._transaction() as (db, _):
+            return {f"{h}:{n}": label for h,n,label in db.execute(
+                "SELECT harness,native_id,label FROM panel_node_names")}
+
+    def rename_native(self, harness, native, label):
+        if harness not in ("codex", "dsh", "opencode"):
+            raise ValueError("不支持的客户端")
+        native = _text(native, "原会话 ID", limit=160)
+        label = _text(label, "节点名称", limit=100)
+        with self.sessions._transaction() as (db, _):
+            if harness == "codex":
+                db.execute("""UPDATE agent_sessions SET label=? WHERE id IN (
+                    SELECT session_id FROM codex_tree_sessions WHERE thread_id=?)""", (label, native))
+            else:
+                backend = "deepseek-harness" if harness == "dsh" else "opencode"
+                db.execute("""UPDATE agent_sessions SET label=? WHERE id IN (
+                    SELECT session_id FROM agent_session_runtime
+                    WHERE backend=? AND native_session_id=? AND discoverable=1)""", (label, backend, native))
+            db.execute("INSERT OR REPLACE INTO panel_node_names VALUES (?,?,?)", (harness,native,label))
+        return {"label": label}
+
     def rename_external(self, session, label):
         session = _text(session, "session_id", limit=64)
         label = _text(label, "节点名称", limit=100)
@@ -508,6 +541,7 @@ class CodexPanel:
             )
             if not renamed.rowcount:
                 raise ValueError("未找到可编辑的外部节点")
+            db.execute("INSERT OR REPLACE INTO panel_node_names VALUES ('external',?,?)", (session,label))
         return {"session_id": session, "label": label}
 
     @staticmethod

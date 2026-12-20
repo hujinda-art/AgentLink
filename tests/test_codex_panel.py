@@ -282,6 +282,19 @@ class CodexPanelTest(unittest.TestCase):
             })
         self.assertEqual(self.panel.external_sessions(), [])
 
+    def test_panel_names_before_and_after_binding(self):
+        self.panel.rename_native("codex", "A", "负责人")
+        self.panel.rename_native("dsh", "A", "分析员")
+        self.panel.rename_native("opencode", "A", "开发者")
+        group = self.panel.save_group({"root_thread":"A","threads":["A","B"],"template":"star"})
+        self.assertEqual(group["members"][0]["label"], "负责人")
+        self.panel.rename_native("codex", "A", "审核员")
+        self.assertEqual(self.panel.groups()[0]["members"][0]["label"], "审核员")
+        reopened = CodexPanel(self.exchange, self.path.parent, 8000, rpc=self.rpc)
+        self.assertEqual(reopened.node_names(), {"codex:A":"审核员","dsh:A":"分析员","opencode:A":"开发者"})
+        with self.assertRaises(ValueError):
+            self.panel.rename_native("codex", "B", " ")
+
     def test_session_titles_read_originals_without_changing_group_labels(self):
         group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
         with patch.object(self.rpc, "call", return_value={"thread": {"id": "A", "name": "更新的 Codex 标题"}}):

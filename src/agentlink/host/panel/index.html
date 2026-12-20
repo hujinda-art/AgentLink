@@ -27,15 +27,16 @@
       <div class="division"></div>
       <div class="section-caption">
         <h2>侧栏会话</h2>
-        <button class="quiet outline" id="open-history" type="button">添加历史会话</button>
+        <div class="actions"><button class="quiet" id="refresh-external" type="button">刷新状态</button><button class="quiet outline" id="open-history" type="button">添加历史会话</button></div>
       </div>
       <p class="muted">这里显示已添加的会话和当前协作组成员。</p>
       <h3 class="thread-group">Codex</h3>
       <div id="threads" class="threads"></div>
       <h3 class="thread-group">DeepSeek</h3>
       <div id="dsh-desktop-sessions" class="threads"></div>
-      <div class="section-caption sidebar-source"><h3 class="thread-group">OpenCode 与外部节点</h3><button class="quiet" id="refresh-external" type="button">刷新状态</button></div>
-      <div id="external-sessions" class="threads"></div>
+      <h3 class="thread-group">OpenCode</h3>
+      <div id="opencode-sessions" class="threads"></div>
+      <div id="external-sessions"></div>
     </aside>
     <div class="workspace">
       <section class="surface" aria-labelledby="topology-title">

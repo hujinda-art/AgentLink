@@ -188,7 +188,7 @@ def make_handler(harness):
                 return self.respond(200, panel.history(query.get("harness", [""])[0],
                                                        query.get("search", [""])[0], query.get("cursor", [None])[0]))
             if url.path == "/tree-panel/api/external-sessions":
-                return self.respond(200, {"sessions": panel.external_sessions()})
+                return self.respond(200, {"sessions": panel.external_sessions(), "names": panel.node_names()})
             if url.path == "/tree-panel/api/session-titles":
                 return self.respond(200, {"titles": panel.session_titles(query.get("harness", [""])[0],
                                                                          query.get("native_session_id", []))})
@@ -218,6 +218,8 @@ def make_handler(harness):
                 return 200, process(data)
             if path == "/tree-panel/api/groups":
                 return 200, panel.save_group(data)
+            if path == "/tree-panel/api/session-names":
+                return 200, panel.rename_native(data.get("harness"), data.get("native_session_id"), data.get("label"))
             if path == "/tree-panel/api/external-sessions/rename":
                 return 200, panel.rename_external(data.get("session_id"), data.get("label"))
             if path == "/tree-panel/api/external-sessions/start":

@@ -108,6 +108,8 @@ class AdapterTest(unittest.TestCase):
         wait(lambda x:x["connections"] and x["connections"][0]["state"]=="idle")
         ext = panel(path="external-sessions")["sessions"]
         self.assertEqual(ext[0]["instance_id"],select["instance_id"])
+        self.assertEqual(ext[0]["adapter_name"], "MiniMax Code")
+        self.assertTrue(ext[0]["catalog_selected"])
         self.stop()
         self.start()
         wait(lambda x:x["connections"][0]["state"]=="idle")

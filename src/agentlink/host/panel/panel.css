@@ -111,8 +111,8 @@ button { border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 70
 .history-dialog::backdrop { background: rgb(16 41 33 / .38); }
 .history-search { display: grid; grid-template-columns: minmax(90px, .65fr) minmax(0, 1.5fr) auto; align-items: end; gap: 8px; margin: 12px 0; }
 #history-results { max-height: min(48vh, 440px); overflow: auto; }
-#history-more, .sidebar-source { margin-top: 8px; }
-.sidebar-source .thread-group { margin: 0; }
+#history-more { margin-top: 8px; }
+.sidebar-source .thread-group { overflow-wrap: anywhere; margin: 0; }
 .groups, .threads { display: grid; gap: 7px; margin-top: 10px; }
 .group {
   display: grid; text-align: left; width: 100%; gap: 2px; border: 1px solid var(--line); background: #f8faf6; color: inherit;
@@ -133,9 +133,9 @@ button { border-radius: 8px; padding: 7px 12px; font-size: 13px; font-weight: 70
 .external-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 4px; }
 .external-actions { display: grid; gap: 4px; padding-top: 3px; }
 .external-actions > button { padding-inline: 6px; white-space: nowrap; }
-.dsh-desktop-entry, .history-card { display: block; cursor: default; }
-.thread-group { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-.thread-group:first-child { margin-top: 0; }
+.history-card { display: block; cursor: default; }
+.thread-group { overflow-wrap: anywhere; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+
 .empty { font-size: 13px; color: var(--muted); padding: 12px 4px; }
 .connection-error { font-size: 13px; color: #7f3023; margin-top: 6px; overflow-wrap: anywhere; }
 .diagram {

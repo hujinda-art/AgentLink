@@ -144,6 +144,10 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                     position INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS agent_tree_roster ON agent_session_tree_members(root_id, position);
+                CREATE TABLE IF NOT EXISTS panel_node_names (
+                    harness TEXT NOT NULL, native_id TEXT NOT NULL, label TEXT NOT NULL,
+                    PRIMARY KEY(harness, native_id)
+                );
                 CREATE TABLE IF NOT EXISTS codex_tree_sessions (
                     thread_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL UNIQUE REFERENCES agent_sessions(id),
