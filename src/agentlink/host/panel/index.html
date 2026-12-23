@@ -45,6 +45,7 @@
           <div class="actions">
             <button id="reload-group" type="button" class="quiet" hidden>重新载入</button>
             <button id="unlink" class="quiet outline" type="button" hidden>解除协作组</button>
+            <button type="button" id="open-node-config" class="quiet outline" aria-haspopup="dialog">节点配置</button>
             <button id="save-group" class="primary" type="button" aria-describedby="group-caption">保存绑定</button>
           </div>
         </div>
@@ -147,6 +148,26 @@
       </section>
     </div>
   </main>
+  <dialog id="node-dialog" class="surface history-dialog" aria-labelledby="node-heading">
+    <form id="node-form" autocomplete="off">
+      <div class="section-caption">
+        <h2 id="node-heading">节点配置</h2>
+        <button id="node-close" type="button" class="quiet">关闭</button>
+      </div>
+      <label>协作组成员<select id="node-member"></select></label>
+      <fieldset id="node-fields" disabled>
+        <label>角色名称<input id="node-role" maxlength="64" placeholder="例如，前端工程师"></label>
+        <label>长期角色提示词<textarea id="node-prompt" maxlength="4000" rows="6" placeholder="说明这个节点的专长、工作职责和交付标准。例如，负责页面交互和无障碍检查，交付时列出复现步骤。"></textarea></label>
+        <div class="section-caption muted"><span>请勿填写密钥或一次性任务。</span><span id="node-count"></span></div>
+      </fieldset>
+      <p class="node-help">设置跟随本机会话，重新分组后保留。下次加载协作 Skill 或领取任务时使用，不修改原会话的系统提示词、标题或权限。</p>
+      <div class="section-caption">
+        <button class="quiet outline" id="node-clear" type="button">清空角色</button>
+        <button class="primary" id="node-save" type="submit">保存配置</button>
+      </div>
+      <p class="muted" id="node-status" role="status" aria-live="polite"></p>
+    </form>
+  </dialog>
   <dialog id="history-dialog" class="surface history-dialog" aria-labelledby="history-title">
     <div class="section-caption">
       <h2 id="history-title">添加历史会话</h2>

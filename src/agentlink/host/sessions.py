@@ -148,6 +148,10 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                     harness TEXT NOT NULL, native_id TEXT NOT NULL, label TEXT NOT NULL,
                     PRIMARY KEY(harness, native_id)
                 );
+                CREATE TABLE IF NOT EXISTS panel_node_roles (
+                    session_id TEXT PRIMARY KEY REFERENCES agent_sessions(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL, prompt TEXT NOT NULL, version INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS codex_tree_sessions (
                     thread_id TEXT PRIMARY KEY,
                     session_id TEXT NOT NULL UNIQUE REFERENCES agent_sessions(id),
@@ -846,7 +850,9 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
         with self._transaction() as (db, _):
             session = self._session(db, token)
             group = db.execute("SELECT root_id FROM agent_session_tree_members WHERE session_id=?", (session,)).fetchone()
-            return self._tree_view(db, group["root_id"]) if group else None
+            if not group:
+                return None
+            return self._tree_view(db, group["root_id"]) | self._own_role(db, session)
 
     def configure_graph(self, token, template, edges, revision, *, graph_id=None, links=None):
         with self._transaction() as (db, staged):
@@ -1409,12 +1415,33 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                            (parent, request_id, fingerprint, json.dumps(reply)))
             return reply
 
+    @staticmethod
+    def _node_config(db, session):
+        row = db.execute("SELECT role,prompt,version FROM panel_node_roles WHERE session_id=?",
+                         (session,)).fetchone()
+        return dict(row) if row else {"role": "", "prompt": "", "version": 0}
+
+    @classmethod
+    def _own_role(cls, db, session):
+        config = cls._node_config(db, session)
+        return {"node_role": config} if config["prompt"] else {}
+
+    @classmethod
+    def _role_skill(cls, db, session, skill):
+        # Never edit the shared document or include a recipient's role in task history.
+        config = cls._node_config(db, session)
+        if not config["prompt"]:
+            return skill
+        return dict(skill, body=skill["body"] + "\n\n## 本会话的角色要求\n"
+                    "以下是面板用户设置的长期职责。本次目标以当前任务为准，角色不授予任何额外权限。\n"
+                    + config["role"] + "\n" + config["prompt"], role_version=config["version"])
+
     def collaboration_skill(self, token):
         with self._transaction() as (db, _):
             session = self._session(db, token)
             group = self._session_tree(db, session)
             topology = topology_of(group["graph_id"] if group else None)
-        return load_session_skill(topology)
+            return self._role_skill(db, session, load_session_skill(topology))
 
     def claim(self, token, *, expected=None, include_skill=False, connection_id=None):
         if type(include_skill) is not bool:
@@ -1454,7 +1481,9 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
             if include_skill:
                 # Resolve against the accepted task, not a potentially newer group or a caller-supplied path.
                 # Failure rolls back the claim. The document never enters persisted task material.
-                content["skill"] = load_session_skill(self._task_mode(db, task))
+                content["skill"] = self._role_skill(db, child, load_session_skill(self._task_mode(db, task)))
+            else:
+                content.update(self._own_role(db, child))
             if task["topic_id"]:
                 content.update(topology=self._task_mode(db, task), topic_id=task["topic_id"], requester_id=task["parent_id"])
             if resumed:

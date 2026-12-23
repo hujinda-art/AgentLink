@@ -45,6 +45,7 @@ async function api(path, body) {
     method: "POST", headers: {"Content-Type": "application/json", "X-AgentLink-Panel":"1"}, body: JSON.stringify(body),
   });
   const data = await reply.json();
+  if (path === "node-config" && reply.status === 404) throw new Error("当前服务尚未加载节点配置，请重启对应版本的服务。");
   if (!reply.ok) throw new Error(data.error || "请求失败");
   return data;
 }
@@ -311,6 +312,11 @@ function renderExternal() {
       details.append(origin);
     } else {
       details.append(element("small", "尚未上报原会话 ID"));
+    }
+    if (!unavailable) {
+      const status = member ? (check.checked ? "已绑定" : "待移出 · 保存后解除绑定") :
+        (check.checked ? "待接入 · 保存后绑定" : "未绑定");
+      details.append(element("small", status));
     }
     if (unavailable) details.append(element("small", node.bound ? "已有独立绑定" : "已在其他协作组"));
     check.setAttribute("aria-label", "选择 " + displayTitle);
@@ -615,11 +621,113 @@ function renderRecovery(group, blocked) {
   }
 }
 
+// Keep role text out of polling, topology drafts, and browser storage.
+function initNodeConfig() {
+  const dialog = get("node-dialog"), picker = get("node-member");
+  const role = get("node-role"), prompt = get("node-prompt");
+  const fields = get("node-fields"), status = get("node-status");
+  let config, group, session, pending = false, generation = 0;
+
+  function message(text, error = false) {
+    status.textContent = text;
+    status.classList.toggle("error", error);
+  }
+  function dirty() {
+    return config && (prompt.value !== config.prompt || role.value !== config.role);
+  }
+  function refresh() {
+    fields.disabled = !config || pending;
+    picker.disabled = pending;
+    get("node-count").textContent = prompt.value.length + " / 4000";
+    get("node-clear").disabled = fields.disabled || !(role.value || prompt.value);
+    get("node-save").disabled = fields.disabled || !dirty();
+    get("node-close").disabled = pending;
+  }
+  function discard() {
+    return !dirty() || confirm("放弃本节点尚未保存的修改？");
+  }
+  async function request(action) {
+    const id = ++generation;
+    const save = action === "save";
+    pending = true;
+    message(save ? "正在保存…" : "正在读取…");
+    refresh();
+    try {
+      const result = await api("node-config", {
+        action, root_id:group.root_id, revision:group.revision, session_id:session,
+        ...(save ? {role:role.value, prompt:prompt.value, version:config.version} : {}),
+      });
+      if (generation !== id || result.session_id !== session) return;
+      config = result;
+      role.value = config.role;
+      prompt.value = config.prompt;
+      message(save ? (config.role ? "已保存，下次协作生效。" : "已清空，恢复默认协作行为。") :
+        (config.role ? "已配置 · 版本 " + config.version : "尚未设置角色，当前使用默认协作行为。"));
+    } catch (error) {
+      if (generation === id) message(error.message, true);
+    } finally {
+      if (generation === id) { pending = false; refresh(); }
+    }
+  }
+  function selectMember() {
+    session = picker.value;
+    config = null;
+    role.value = prompt.value = "";
+    void request("read");
+  }
+  get("open-node-config").addEventListener("click", () => {
+    group = currentGroup();
+    if (!group || state.stale || graphChanged(group) || group.members.length !== state.selected.length ||
+        group.members.some(member => !state.selected.includes(memberKey(member)))) {
+      return note("请先保存绑定或重新载入协作组。", true);
+    }
+    picker.replaceChildren();
+    for (const m of group.members) {
+      const key = memberKey(m);
+      const source = m.thread_id ? "Codex" : state.external.get(key)?.backend || "外部节点";
+      const root = !group.graph_id && group.root_id === m.session_id ? "主会话 · " : "";
+      option(picker, m.session_id, root + title(key) + " · " + source + " · " + m.session_id.slice(-6));
+    }
+    dialog.showModal();
+    selectMember();
+  });
+  picker.addEventListener("change", () => {
+    if (pending || !discard()) { picker.value = session; return; }
+    selectMember();
+  });
+  fields.addEventListener("input", () => { refresh(); message(dirty() ? "有未保存的修改" : "未修改"); });
+  get("node-clear").addEventListener("click", () => {
+    role.value = prompt.value = "";
+    message("点击保存配置后清空。");
+    refresh();
+  });
+  get("node-form").addEventListener("submit", event => {
+    event.preventDefault();
+    if (pending || !dirty()) return;
+    if (Boolean(role.value.trim()) !== Boolean(prompt.value.trim())) return message("请同时填写角色名称和提示词。", true);
+    void request("save");
+  });
+  get("node-close").addEventListener("click", () => { if (!pending && discard()) dialog.close(); });
+  dialog.addEventListener("cancel", event => { if (pending || !discard()) event.preventDefault(); });
+  dialog.addEventListener("close", () => {
+    generation++;
+    config = group = session = null;
+    pending = false;
+    role.value = prompt.value = "";
+    picker.replaceChildren();
+  });
+  window.addEventListener("pagehide", () => dialog.close());
+}
+
+initNodeConfig();
+
 function renderEditor() {
   const group = currentGroup();
   const graph = state.topology !== "tree";
   const changed = graphChanged(group);
   const blocked = changed || state.stale;
+  get("open-node-config").disabled = state.busy;
+  get("open-node-config").title = group && !blocked ? "编辑各会话的长期职责" : "请先保存绑定或重新载入协作组";
   renderRecovery(group, blocked);
   get("reload-group").hidden = !blocked;
   get("reload-group").disabled = state.busy;

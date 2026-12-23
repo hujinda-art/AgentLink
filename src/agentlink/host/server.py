@@ -207,6 +207,11 @@ def make_handler(harness):
                     from .installation import manage_adapter
                     return 200, manage_adapter(harness.sessions, data)
                 return 200, process(data)
+            if path == "/tree-panel/api/node-config":
+                if (self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
+                        or self.headers.get("X-AgentLink-Panel") != "1"):
+                    raise PermissionError("请从本机面板配置节点")
+                return 200, panel.node_config(data)
             if path == "/tree-panel/api/groups":
                 return 200, panel.save_group(data)
             if path == "/tree-panel/api/session-names":

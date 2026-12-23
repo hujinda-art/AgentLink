@@ -196,3 +196,17 @@ textarea { min-height: 42px; height: 42px; resize: vertical; }
 .manage-link { text-decoration:none; border-radius:8px; padding:7px 12px; font-size:13px; font-weight:700; }
 .manage-link:hover { background:#386555; }
 @media(max-width:600px){.top {flex-wrap:wrap} .top .actions{justify-content:flex-start}}
+
+#node-form, #node-fields { display: grid; gap: 14px; min-width: 0; }
+#node-fields { margin: 0; padding: 0; border: 0; }
+#node-prompt { height: clamp(110px, 23vh, 220px); font-size: 14px; line-height: 1.6; }
+#node-fields .muted { margin-top: -10px; font-size: 12px; }
+#node-count { white-space: nowrap; }
+.node-help { color: #365749; background: #f1f6ef; padding: 12px; border-radius: 9px; font-size: 13px; }
+#node-status { min-height: 1.5em; overflow-wrap: anywhere; }
+#node-status.error { color: #992d1c; }
+.thread-group { overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .top, .section-caption { flex-wrap: wrap; }
+  .top .actions, .section-caption .actions { justify-content: flex-start; }
+}

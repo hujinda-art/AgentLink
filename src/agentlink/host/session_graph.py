@@ -65,6 +65,7 @@ class SessionGraph:
                 (group["graph_id"], session, session),
             ).fetchall()
             return {
+                **host._own_role(db, session),
                 **relations, "topology": graph["topology"], "graph_id": group["graph_id"], "session_id": session,
                 "revision": group["revision"], "template": graph["template"], "edges": graph["edges"],
                 "members": graph["members"], "peers": peers, "can_manage_graph": group["manager_id"] == session,

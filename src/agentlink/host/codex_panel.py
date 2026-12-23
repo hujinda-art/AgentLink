@@ -591,6 +591,37 @@ class CodexPanel:
             return [self._public_group(db, self.sessions._tree_view(db, row["root_id"]))
                     for row in db.execute("SELECT root_id FROM codex_tree_groups ORDER BY rowid DESC")]
 
+    def node_config(self, data):
+        """Local panel only. Validate both the selected group and the role revision."""
+        root = _text(data.get("root_id"), "root_id", limit=64)
+        session = _text(data.get("session_id"), "session_id", limit=64)
+        revision = data.get("revision")
+        action = data.get("action")
+        if type(revision) is not int or action not in ("read", "save"):
+            raise ValueError("需要协作组版本和有效操作")
+        with self.sessions._transaction() as (db, _):
+            group = self.sessions._session_tree(db, session)
+            if (not group or group["root_id"] != root or group["revision"] != revision
+                    or not db.execute("SELECT 1 FROM codex_tree_groups WHERE root_id=?", (root,)).fetchone()):
+                raise SessionConflict("节点或协作组已变化，请重新载入")
+            config = self.sessions._node_config(db, session)
+            if action == "save":
+                if type(data.get("version")) is not int or data["version"] != config["version"]:
+                    raise SessionConflict("节点配置已更新，请关闭并重新打开后再编辑")
+                role = _text(data.get("role"), "角色名称", required=False, limit=64)
+                prompt = _text(data.get("prompt"), "角色提示词", required=False, limit=4000)
+                if bool(role) != bool(prompt):
+                    raise ValueError("角色名称和提示词须同时填写，或同时清空")
+                if any(c in role for c in "\r\n\0") or "\0" in prompt:
+                    raise ValueError("角色名称或提示词含无效字符")
+                # An empty row retains its version so a stale tab cannot undo a reset.
+                db.execute("""INSERT INTO panel_node_roles(session_id,role,prompt,version)
+                    VALUES (?,?,?,1) ON CONFLICT(session_id) DO UPDATE SET
+                    role=excluded.role,prompt=excluded.prompt,version=version+1""",
+                    (session, role, prompt))
+                config = self.sessions._node_config(db, session)
+            return dict(session_id=session, **config)
+
     def resume_node(self, root, session, revision):
         root = _text(root, "root_id", limit=64)
         session = _text(session, "session_id", limit=64)

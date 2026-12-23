@@ -22,6 +22,8 @@ class FixtureCodex:
         self.status = {"B": "active"}
 
     def call(self, method, params, **_):
+        if method == "account/rateLimits/read":
+            return {"rateLimits": {}}
         thread = params.get("threadId")
         if method == "thread/read":
             return {"thread": {"id": thread, "name": "会话 " + thread,
@@ -55,6 +57,97 @@ class CodexPanelTest(unittest.TestCase):
         self.exchange = SessionExchange(Store(self.path).connect, stage_timeout=3)
         self.rpc = FixtureCodex(self.exchange)
         self.panel = CodexPanel(self.exchange, Path(scratch), 8000, rpc=self.rpc)
+
+    def test_local_role_is_private_and_applied_on_next_load(self):
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
+        root, child = [m["session_id"] for m in group["members"]]
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        req = dict(root_id=root, revision=group["revision"], session_id=child, action="read")
+        self.assertEqual(self.panel.node_config(req)["version"], 0)
+        text = "核对前端布局。\n检查窄屏。"
+        save = req | dict(action="save", role="审查员", prompt=text, version=0)
+        with self.assertRaises(ValueError):
+            self.panel.node_config(save | dict(prompt="x"*4001))
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save | dict(session_id="missing"))
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save | dict(revision=group["revision"] + 1))
+        self.panel.node_config(save)
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save)
+        self.assertEqual(self.panel.node_config(req)["prompt"], text)
+        self.assertNotIn("核对前端布局", str(self.panel.groups()))
+        self.assertEqual(self.exchange.tree(tokens["B"])["node_role"]["prompt"], text)
+        self.assertNotIn("node_role", self.exchange.tree(tokens["A"]))
+        self.assertNotIn(text, self.exchange.collaboration_skill(tokens["A"])["body"])
+        self.panel.node_config(save | dict(session_id=root, role="协调员", prompt="汇总本组发现"))
+        self.assertIn("汇总本组发现", self.exchange.collaboration_skill(tokens["A"])["body"])
+        restored = SessionExchange(Store(self.path).connect, stage_timeout=3)
+        self.assertIn(text, restored.collaboration_skill(tokens["B"])["body"])
+        self.panel.enable(root, True)
+        self.exchange.delegate(tokens["A"], child, "check")
+        task = self.exchange.claim(tokens["B"], include_skill=True)
+        self.assertEqual(task["instruction"], "check")
+        self.assertIn(text, task["skill"]["body"])
+        self.assertNotIn("汇总本组发现", task["skill"]["body"])
+        self.assertNotIn("核对前端布局", str(self.panel.tasks(root)))
+        self.panel.node_config(save | dict(version=1, role="", prompt=""))
+        self.assertIn(text, task["skill"]["body"])
+        self.assertNotIn(text, self.exchange.collaboration_skill(tokens["B"])["body"])
+        self.assertEqual(self.panel.node_config(req)["version"], 2)
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save)
+        self.exchange.result(tokens["B"], task["task_id"], 1, "completed", "done", stage=1)
+
+    def test_external_session_roles_with_and_without_skill(self):
+        for backend in ("deepseek-harness", "opencode"):
+            with self.subTest(backend=backend):
+                member = self.exchange.register(backend)
+                sid, token = member["session_id"], member["token"]
+                self.exchange.configure_runtime(token, backend, "test", True)
+                self.exchange.worker_presence(token, "worker-lease", True)
+                thread = "A" if backend == "deepseek-harness" else "B"
+                group = self.panel.save_group({"root_thread":thread, "threads":[thread],
+                                               "external_session_ids":[sid], "template":"star"})
+                self.panel.node_config(dict(root_id=group["root_id"], revision=group["revision"],
+                                            session_id=sid, action="save", role="复核员", prompt="核对数值", version=0))
+                with self.exchange._connect() as db:
+                    parent = db.execute("SELECT token FROM codex_tree_sessions WHERE thread_id=?", (thread,)).fetchone()[0]
+                self.exchange.delegate(parent,sid,"请检查")
+                use_skill = backend == "deepseek-harness"
+                claimed = self.exchange.claim(token, include_skill=use_skill)
+                if use_skill:
+                    self.assertIn("核对数值",claimed["skill"]["body"])
+                else:
+                    self.assertEqual(claimed["node_role"]["prompt"],"核对数值")
+                self.assertNotIn("核对数值", str(self.panel.external_sessions()))
+
+    def test_private_role_on_graph_and_hybrid(self):
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star"})
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        req = dict(root_id=group["root_id"], revision=group["revision"], action="save", version=0,
+                   session_id=group["members"][1]["session_id"], role="校核", prompt="核对批号")
+        self.panel.node_config(req)
+        for topology in ("hybrid", "graph"):
+            group = self.panel.save_group({
+                "group_id": group["root_id"], "topology": topology, "threads": ["A", "B", "C"],
+                "template": "custom", "revision": group["revision"],
+                "links": [{"parent_id": "B", "child_id": "A"}] if topology=="hybrid" else [],
+                "edges": [{"source_id":"B", "target_id":"C"}]})
+            self.assertEqual(self.exchange.graph.describe(tokens["B"])["node_role"]["prompt"], "核对批号")
+            self.assertNotIn("核对批号", str(self.exchange.graph.describe(tokens["C"])))
+            self.assertIn("核对批号", self.exchange.collaboration_skill(tokens["B"])["body"])
+
+    def test_node_alias_does_not_change_original(self):
+        self.panel.rename_native("codex","B","前端")
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
+        self.assertEqual(group["members"][1]["label"], "前端")
+        self.panel.rename_native("codex","B","前端复查")
+        self.assertEqual(self.panel.node_names()["codex:B"],"前端复查")
+        self.assertEqual(self.panel.groups()[0]["members"][1]["label"], "前端复查")
+        self.assertEqual(self.panel.groups()[0]["revision"], group["revision"])
 
     def test_hybrid_panel_conversion_and_codex_wake(self):
         tree = self.panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star"})
