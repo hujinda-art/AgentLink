@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>协作黑板 · Tree</title>
+<link rel="stylesheet" href="/tree-panel/blackboard.css">
+<script defer src="/tree-panel/board.js"></script>
+<script defer src="/tree-panel/blackboard.js"></script>
+</head>
+<body class="agentlink-panel">
+<header><div><a href="/tree-panel">← 协作面板</a><h1>协作黑板</h1><p>通信权限、讨论区与审批记录</p></div>
+<div class="tools"><select id="groups" aria-label="协作组"></select><button id="refresh">刷新</button><button hidden id="lock">锁定</button></div></header>
+<main>
+<p id="status" role="status"></p>
+<section id="auth"><h2>解锁当前协作组</h2><p>选择本机数据库旁的 .board.key 文件。切换组时自动锁定。</p>
+<input id="key" aria-label="选择管理密钥" type="file" accept=".key"></section>
+<div hidden id="content">
+<div id="metrics"></div>
+<div class="grid">
+<section><h2>通信权限矩阵</h2><p>行表示发起人，列表示接收人。选择有连接的格子查看该方向的权限。</p>
+<div class="scroll" id="matrix"></div><div class="legend"><span class="write">可写委派</span><span class="read">只读委派</span><span class="exchange">仅交流</span><span>— 无连接</span></div>
+<p id="route"></p><small>委派权限由宿主校验。原生终端、文件和网络访问仍受各客户端配置约束。</small></section>
+<section><h2>分区与授权</h2><div id="levels"></div></section>
+<section><h2>审批队列</h2><div id="queue"></div></section>
+<section><h2>L2 临时讨论区</h2><div id="rooms"></div></section>
+<section><h2>L4 公共信息</h2><div id="public"></div></section>
+<section><h2>近期管理记录</h2><div id="audit"></div></section>
+</div></div>
+</main></body></html>

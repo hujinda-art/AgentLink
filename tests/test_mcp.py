@@ -8,10 +8,10 @@ from pathlib import Path
 from threading import Thread
 from unittest.mock import patch
 
-from agentlink.host.codex_panel import CodexPanel
-from agentlink.host.core import Harness, Store
-from agentlink.host.server import make_handler
-from agentlink.sessions.client import SessionClient, SessionRequestError
+from agent_harness.codex_panel import CodexPanel
+from agent_harness.core import Harness, Store
+from agent_harness.server import make_handler
+from agent_sessions.client import SessionClient, SessionRequestError
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -20,6 +20,9 @@ PROJECT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(find_spec("mcp"), "install requirements-mcp.txt to test stdio")
 class MCPIntegrationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.start_host()
+
+    def start_host(self):
         class FixtureModel:
             backend = "fixture"
 
@@ -43,7 +46,7 @@ class MCPIntegrationTest(unittest.IsolatedAsyncioTestCase):
         from mcp.client import ClientSession
         from mcp.client.stdio import StdioServerParameters, stdio_client
 
-        args = ["-m", "agentlink.mcp", "--port", str(self.port), "--harness", harness]
+        args = [str(PROJECT / "agent_mcp.py"), "--port", str(self.port), "--harness", harness]
         if desktop:
             args.append("--desktop-root")
         params = StdioServerParameters(
@@ -58,6 +61,178 @@ class MCPIntegrationTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     await session.discover()
                 yield session
+
+    async def test_strict_board_over_stdio_and_http(self):
+        host = self.harness.sessions
+        a, b, c = [host.register(label) for label in "ABC"]
+        host.create_tree(a["token"], [b["token"], c["token"]], "star")
+        policy = host.board.operator(a["session_id"], 1, "open")
+        run = {"run_id": policy["run_id"]}
+        async with self.connect(a["token"], harness="codex") as mcp:
+            async def call(name, **args):
+                response = await mcp.call_tool(name, args)
+                self.assertFalse(response.is_error, response.content)
+                return response.structured_content
+
+            self.assertEqual((await call("board_overview"))["run_id"], run["run_id"])
+            self.assertEqual((await call("get_tree"))["board"]["run_id"], run["run_id"])
+            note = dict(**run, scope="direct", section="exchange", title="确认",
+                        target_id=b["session_id"], request_id="once", body="版本是多少")
+            result = await call("board_publish", **note)
+            self.assertTrue((await call("board_publish", **note))["replayed"])
+            [entry] = (await call("board_search", **run, query="版本"))["items"]
+            self.assertEqual(entry["entry_id"], result["entry_id"])
+            item = {**run, "entry_id": result["entry_id"]}
+            self.assertEqual((await call("board_read", **item))["body"], note["body"])
+            self.assertEqual(SessionClient(self.port, b["token"]).request("/board/read", item)["level"], 2)
+            with self.assertRaises(SessionRequestError) as denied:
+                SessionClient(self.port, c["token"]).request("/board/read", item)
+            self.assertEqual(denied.exception.status, 403)
+            blocked = await mcp.call_tool("board_publish", note | {"request_id": "other", "scope": "public"})
+            self.assertTrue(blocked.is_error)
+            context = await call("get_collaboration_context")
+            self.assertEqual(context["session_id"], a["session_id"])
+            receipt = await call("dispatch_task", revision=context["revision"], request_id="M1",
+                                 tasks=[dict(target_id=c["session_id"], instruction="read only")])
+            self.assertEqual(receipt["tasks"][0]["task_id"], host.claim(c["token"])["task_id"])
+            host.board.operator(a["session_id"], 1, "options", **run, help=True, routing=True,
+                                moderation=False, policy_revision=policy["policy_revision"])
+            private=await call("board_publish",**run,scope="private",section="knowledge",
+                               title="仓库容量",body="12",request_id="capacity")
+            items=await call("board_retrieve",**run,query="仓库容量",scope="private")
+            self.assertEqual(items["items"][0]["body"],"12")
+            cached=await call("board_retrieve",**run,entry_id=private["entry_id"],known_version=1)
+            self.assertTrue(cached["items"][0]["unchanged"])
+            self.assertNotIn("body",cached["items"][0])
+            declaration=await call("board_declare",**run,recent_work=["运力"])
+            self.assertEqual(declaration["recent_work"],["运力"])
+            post=host.board.agent(b["token"],"request-help",dict(**run,request_id="ask",tags=["载重"],
+                title="当班容量",body="可用吨数",section="question"))
+            await call("board_respond_help",**run,entry_id=post["entry_id"],request_id="respond",
+                       action="answer",answer="20")
+            result=await call("board_read",**run,entry_id=post["entry_id"])
+            self.assertEqual(result["answer"],"20")
+            self.assertIsNone(result["author"])
+            q = await call("board_request_help", **run, section="question", request_id="Q1",
+                           title="test", body="v?", tags=["python"])
+            self.assertEqual((await call("board_read", **run, entry_id=q["entry_id"]))["level"],4)
+
+    async def test_strict_desktop_scope_follows_thread_not_tool_arguments(self):
+        class Desktop:
+            def call(self, method, params):
+                key = params["threadId"]
+                return {"thread": {"id": key, "name": key, "cwd": str(PROJECT)}}
+
+        sessions = self.harness.sessions
+        panel = CodexPanel(sessions, PROJECT, self.port, rpc=Desktop())
+        tree = panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star",
+                                 "desktop_root": True, "desktop_children": True})
+        panel.enable(tree["root_id"], True)
+        run = sessions.board.operator(tree["root_id"], tree["revision"], "open", admin_id=tree["root_id"])
+        common = {"run_id": run["run_id"]}
+        async with self.connect(harness="codex", desktop=True, legacy=True) as mcp:
+            async def call(thread, tool, **args):
+                result = await mcp.call_tool(tool, args, meta={"threadId": thread})
+                self.assertFalse(result.is_error, result.content)
+                return result.structured_content
+
+            c = await call("C", "board_overview")
+            application = await call("B", "board_request_room", **common, request_id="review",
+                                     members=[c["session_id"]], purpose="确认版本")
+            self.assertEqual(application["state"], "pending")
+            self.assertEqual((await call("A", "board_overview"))["pending_rooms"], 1)
+            room = application["room_id"]
+            ready = await call("A", "wait_collaboration_events", seconds=1)
+            self.assertEqual(ready["status"], "ready")
+            self.assertIsNone((await call("C", "claim_task", expected=ready["expected"]))["task"])
+            await call("A", "board_review_room", **common, room_id=room, action="approve")
+            entry = await call("B", "board_publish", **common, scope="room", section="knowledge",
+                               target_id=room, request_id="note", title="发布版", body="0.5")
+            item = {**common, "entry_id": entry["entry_id"]}
+            self.assertEqual((await call("C", "board_read", **item))["body"], "0.5")
+            denied = await mcp.call_tool("board_read", item, meta={"threadId": "A"})
+            self.assertTrue(denied.is_error)
+            self.assertNotIn("0.5", str(denied.content))
+
+    def test_service_selection(self):
+        from desktop_router import choose, ToolError
+        self.assertEqual(choose({"dev": (False,False)}, None), "dev")
+        found = {"dev": (True,False), "release": (False,True)}
+        with self.assertRaises(ToolError):
+            choose(found, "release")
+        with self.assertRaises(ToolError):
+            choose({"dev":(False,False)}, "release")
+        with self.assertRaises(ToolError):
+            choose({"dev":(False,True), "release":(False,True)}, None)
+
+    async def test_shared_router(self):
+        import json
+        from mcp.client import ClientSession
+        from mcp.client.stdio import StdioServerParameters, stdio_client
+
+        class Catalog:
+            def call(self, method, params):
+                key = params["threadId"]
+                return {"thread": {"id": key, "name": key, "cwd": str(PROJECT)}}
+
+        first = self.database
+        services = {}
+        for name in ("dev", "release", "dev2", "release2"):
+            if name != "dev":
+                self.start_host()
+            panel = CodexPanel(self.harness.sessions, PROJECT, self.port, rpc=Catalog())
+            tree = panel.save_group(dict(root_thread="A", threads=["A", "B"], template="star",
+                                        desktop_root=True, desktop_children=True))
+            panel.enable(tree["root_id"], True)
+            services[name] = dict(port=self.port, database=str(self.database))
+            if name == "dev2":
+                host = self.harness.sessions
+                with host._transaction() as (db,_):
+                    tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+                run = host.board.operator(tree["root_id"],tree["revision"],"open")
+                rid = run["run_id"]
+                host.board.operator(tree["root_id"],tree["revision"],"options",rid,
+                                    help=True,moderation=False,routing=False,policy_revision=run["policy_revision"])
+                host.board.agent(tokens["B"],"subscribe",dict(run_id=rid,tags=["api"]))
+                host.board.agent(tokens["A"],"request-help",dict(run_id=rid,tags=["api"],
+                                 section="question",title="api",body="test",request_id="test-help"))
+                expected=host.wait_events(tokens["B"],1)["expected"]
+        cfg = first.parent / "router.json"
+        cfg.write_text(json.dumps(services), encoding="utf8")
+        params = StdioServerParameters(command=sys.executable, args=[str(PROJECT / "desktop_router.py")],
+                                       env={"AGENTLINK_ROUTER": str(cfg)})
+        async with stdio_client(params) as streams, ClientSession(*streams, read_timeout_seconds=10) as client:
+            await client.initialize()
+
+            async def call(name, thread="A", error=False, **args):
+                reply = await client.call_tool(name, args, meta={"threadId":thread})
+                self.assertEqual(bool(reply.is_error), error, str(reply.content)[:300])
+                return reply.structured_content
+
+            self.assertTrue((await call("load_collaboration_skill"))["selection_required"])
+            await call("get_tree", error=True)
+            await call("board_overview", tree_service="release", error=True)
+            for service in services:
+                result = await call("load_collaboration_skill", tree_service=service)
+                self.assertEqual(result["skill"]["name"], "tree-session-collaboration")
+                self.assertEqual("board_overview" in result["tools"], service.startswith("dev"))
+            await call("board_overview",tree_service="release2",error=True)
+            await call("board_overview",tree_service="dev2")
+            self.assertTrue(expected["task_id"].startswith("board-"))
+            await call("claim_task","B",expected=expected,tree_service="dev",error=True)
+            wake=await call("claim_task","B",expected=expected)
+            self.assertEqual(wake["tree_service"],"dev2")
+            self.assertEqual(wake["task"]["notifications"][0]["kind"],"help")
+            child = (await call("get_tree", tree_service="release"))["children"][0]
+            job = await call("delegate", tree_service="release", child_id=child["child_id"], instruction="test")
+            stage = dict(task_id=job["task_id"], attempt=1, stage=1)
+            task = await call("claim_task", "B", expected=stage)
+            self.assertEqual(task["tree_service"], "release")
+            self.assertTrue(task["task"]["skill"]["body"])
+            await call("get_tree", "B", tree_service="dev", error=True)
+            await call("return_task", "B", task=stage, status="completed", content="done")
+            self.assertEqual((await call("get_task_status", tree_service="release",
+                                        task_id=job["task_id"]))["status"], "completed")
 
     async def test_desktop_identity_is_taken_from_mcp_metadata(self):
         class ThreadCatalog:
@@ -114,6 +289,8 @@ class MCPIntegrationTest(unittest.IsolatedAsyncioTestCase):
         panel = CodexPanel(self.harness.sessions, PROJECT, self.port, rpc=ThreadCatalog())
         group = panel.save_group({"topology": "graph", "threads": ["A", "B", "C"],
                                   "manager": "B", "template": "mesh"})
+        self.assertTrue(group["enabled"])
+        panel.enable(group["root_id"], False)  # Exercise explicit pause before the first claim.
         a, b, c = [member["session_id"] for member in group["members"]]
         async with self.connect(harness="codex", desktop=True, legacy=True) as desktop:
             async def call(thread, tool, args=None, *, denied=False):

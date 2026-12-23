@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from agentlink.host.codex_panel import CodexPanel
-from agentlink.host.core import Store
-from agentlink.host.sessions import SessionConflict, SessionExchange
+from agent_harness.codex_panel import CodexPanel
+from agent_harness.core import Store
+from agent_harness.sessions import SessionConflict, SessionExchange
 
 
 class FixtureCodex:
@@ -22,6 +22,8 @@ class FixtureCodex:
         self.status = {"B": "active"}
 
     def call(self, method, params, **_):
+        if method == "account/rateLimits/read":
+            return {"rateLimits": {}}
         thread = params.get("threadId")
         if method == "thread/read":
             return {"thread": {"id": thread, "name": "会话 " + thread,
@@ -41,6 +43,9 @@ class FixtureCodex:
             item = {"id": str(len(self.additions)), "clientUserMessageId": params["clientUserMessageId"]}
             self.queues.setdefault(thread, []).append(item)
             return {"queuedSubmission": item}
+        if method == "thread/queue/delete":
+            self.queues[thread].remove(next(i for i in self.queues[thread] if i["id"]==params["queuedSubmissionId"]))
+            return {}
         if method == "thread/queue/start":
             self.starts.append(params)
             self.queues[thread].pop(0)
@@ -56,6 +61,161 @@ class CodexPanelTest(unittest.TestCase):
         self.rpc = FixtureCodex(self.exchange)
         self.panel = CodexPanel(self.exchange, Path(scratch), 8000, rpc=self.rpc)
 
+    def test_local_role_is_private_and_applied_on_next_load(self):
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
+        root, child = [m["session_id"] for m in group["members"]]
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        req = dict(root_id=root, revision=group["revision"], session_id=child, action="read")
+        self.assertEqual(self.panel.node_config(req)["version"], 0)
+        text = "核对前端布局。\n检查窄屏。"
+        save = req | dict(action="save", role="审查员", prompt=text, version=0)
+        with self.assertRaises(ValueError):
+            self.panel.node_config(save | dict(prompt="x"*4001))
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save | dict(session_id="missing"))
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save | dict(revision=group["revision"] + 1))
+        self.panel.node_config(save)
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save)
+        self.assertEqual(self.panel.node_config(req)["prompt"], text)
+        self.assertNotIn("核对前端布局", str(self.panel.groups()))
+        self.assertEqual(self.exchange.tree(tokens["B"])["node_role"]["prompt"], text)
+        self.assertNotIn("node_role", self.exchange.tree(tokens["A"]))
+        self.assertNotIn(text, self.exchange.collaboration_skill(tokens["A"])["body"])
+        self.panel.node_config(save | dict(session_id=root, role="协调员", prompt="汇总本组发现"))
+        self.assertIn("汇总本组发现", self.exchange.collaboration_skill(tokens["A"])["body"])
+        restored = SessionExchange(Store(self.path).connect, stage_timeout=3)
+        self.assertIn(text, restored.collaboration_skill(tokens["B"])["body"])
+        self.panel.enable(root, True)
+        self.exchange.delegate(tokens["A"], child, "check")
+        task = self.exchange.claim(tokens["B"], include_skill=True)
+        self.assertEqual(task["instruction"], "check")
+        self.assertIn(text, task["skill"]["body"])
+        self.assertNotIn("汇总本组发现", task["skill"]["body"])
+        self.assertNotIn("核对前端布局", str(self.panel.tasks(root)))
+        self.panel.node_config(save | dict(version=1, role="", prompt=""))
+        self.assertIn(text, task["skill"]["body"])
+        self.assertNotIn(text, self.exchange.collaboration_skill(tokens["B"])["body"])
+        self.assertEqual(self.panel.node_config(req)["version"], 2)
+        with self.assertRaises(SessionConflict):
+            self.panel.node_config(save)
+        self.exchange.result(tokens["B"], task["task_id"], 1, "completed", "done", stage=1)
+
+    def test_external_session_roles_with_and_without_skill(self):
+        for backend in ("deepseek-harness", "opencode"):
+            with self.subTest(backend=backend):
+                member = self.exchange.register(backend)
+                sid, token = member["session_id"], member["token"]
+                self.exchange.configure_runtime(token, backend, "test", True)
+                self.exchange.worker_presence(token, "worker-lease", True)
+                thread = "A" if backend == "deepseek-harness" else "B"
+                group = self.panel.save_group({"root_thread":thread, "threads":[thread],
+                                               "external_session_ids":[sid], "template":"star"})
+                self.panel.node_config(dict(root_id=group["root_id"], revision=group["revision"],
+                                            session_id=sid, action="save", role="复核员", prompt="核对数值", version=0))
+                with self.exchange._connect() as db:
+                    parent = db.execute("SELECT token FROM codex_tree_sessions WHERE thread_id=?", (thread,)).fetchone()[0]
+                self.exchange.delegate(parent,sid,"请检查")
+                use_skill = backend == "deepseek-harness"
+                claimed = self.exchange.claim(token, include_skill=use_skill)
+                if use_skill:
+                    self.assertIn("核对数值",claimed["skill"]["body"])
+                else:
+                    self.assertEqual(claimed["node_role"]["prompt"],"核对数值")
+                self.assertNotIn("核对数值", str(self.panel.external_sessions()))
+
+    def test_private_role_on_graph_and_hybrid(self):
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star"})
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        req = dict(root_id=group["root_id"], revision=group["revision"], action="save", version=0,
+                   session_id=group["members"][1]["session_id"], role="校核", prompt="核对批号")
+        self.panel.node_config(req)
+        for topology in ("hybrid", "graph"):
+            group = self.panel.save_group({
+                "group_id": group["root_id"], "topology": topology, "threads": ["A", "B", "C"],
+                "template": "custom", "revision": group["revision"],
+                "links": [{"parent_id": "B", "child_id": "A"}] if topology=="hybrid" else [],
+                "edges": [{"source_id":"B", "target_id":"C"}]})
+            self.assertEqual(self.exchange.graph.describe(tokens["B"])["node_role"]["prompt"], "核对批号")
+            self.assertNotIn("核对批号", str(self.exchange.graph.describe(tokens["C"])))
+            self.assertIn("核对批号", self.exchange.collaboration_skill(tokens["B"])["body"])
+
+    def test_node_alias_does_not_change_original(self):
+        self.panel.rename_native("codex","B","前端")
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
+        self.assertEqual(group["members"][1]["label"], "前端")
+        self.panel.rename_native("codex","B","前端复查")
+        self.assertEqual(self.panel.node_names()["codex:B"],"前端复查")
+        self.assertEqual(self.panel.groups()[0]["members"][1]["label"], "前端复查")
+        self.assertEqual(self.panel.groups()[0]["revision"], group["revision"])
+
+    def test_node_config_requires_strict_operator(self):
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
+        self.exchange.board.operator(group["root_id"],group["revision"],"open")
+        req = dict(root_id=group["root_id"], session_id=group["root_id"], revision=group["revision"], action="read")
+        with self.assertRaises(PermissionError):
+            self.panel.node_config(req)
+        with self.assertRaises(PermissionError):
+            self.panel.node_config(req | dict(action="save", role="a",prompt="b",version=0))
+        self.assertEqual(self.panel.node_config(req, operator=True)["version"],0)
+
+    def test_board_listener_and_exact_obsolete_cleanup(self):
+        group=self.panel.save_group({"root_thread":"A","threads":["A","B","C"],"template":"star",
+                                     "desktop_root":True,"desktop_children":True})
+        root=group["root_id"]
+        board=self.exchange.board
+        run=board.operator(root,group["revision"],"open",admin_id=root)["run_id"]
+        with self.exchange._connect() as db:
+            tokens=dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        for i in range(2):
+            board.agent(tokens["B"],"request-room",dict(run_id=run,members=[group["links"][1]["child_id"]],purpose="q",request_id=str(i)))
+            expected=self.exchange.wait_events(tokens["A"],1)["expected"]
+            self.panel._cycle()
+            self.assertFalse(self.rpc.additions[i:])
+            self.exchange._listeners.clear()
+            self.panel._cycle()
+            item=self.rpc.queues["A"][-1]
+            item["input"]=self.rpc.additions[-1]["input"] if not i else [{"type":"text","text":"edited"}]
+            if not i:
+                self.rpc.queues["A"].insert(0,{"id":"user","input":[],"clientUserMessageId":"u"})
+            self.assertTrue(self.exchange.claim(tokens["A"],expected=expected))
+            self.panel._cycle()
+            self.assertEqual([r["id"] for r in self.rpc.queues["A"]],["user","2"] if i else ["user"])
+
+    def test_legacy_groups_default_to_claiming_once(self):
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star",
+                                       "desktop_root": True, "desktop_children": True})
+        root = group["root_id"]
+        with self.exchange._connect() as db:
+            db.execute("DELETE FROM panel_migrations WHERE name='auto_claim_by_default'")
+            db.execute("UPDATE codex_tree_groups SET enabled=0 WHERE root_id=?", (root,))
+        SessionExchange(Store(self.path).connect, stage_timeout=3)
+        self.assertTrue(self.panel.groups()[0]["enabled"])
+        self.panel.enable(root, False)
+        SessionExchange(Store(self.path).connect, stage_timeout=3)
+        self.assertFalse(self.panel.groups()[0]["enabled"])
+
+    def test_codex_board_wake_uses_original_thread(self):
+        group = self.panel.save_group({"root_thread":"A","threads":["A","B"],"template":"star"})
+        root, child = [m["session_id"] for m in group["members"]]
+        self.assertTrue(group['enabled'])
+        run = self.exchange.board.operator(root,group["revision"],"open")
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        self.exchange.board.agent(tokens["A"],"publish",dict(run_id=run["run_id"],request_id="ask",
+            scope="direct",section="exchange",title="ask",body="hidden-question",target_id=child,requires_reply=True))
+        self.panel._cycle()
+        self.panel._cycle()
+        self.assertEqual(len(self.rpc.additions),1)
+        self.assertEqual(self.rpc.additions[0]["threadId"],"B")
+        self.assertNotIn("hidden-question",str(self.rpc.additions))
+        expected = self.panel._next_task(child)
+        self.assertEqual(self.exchange.claim(tokens["B"],expected=expected)["kind"],"board_wake")
+        self.assertIsNone(self.panel._next_task(child))
+
     def test_hybrid_panel_conversion_and_codex_wake(self):
         tree = self.panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star"})
         spec = {"group_id": tree["root_id"], "topology": "hybrid", "threads": ["A", "B", "C"],
@@ -65,7 +225,7 @@ class CodexPanelTest(unittest.TestCase):
         self.assertEqual(mixed["topology"], "hybrid")
         self.assertEqual(self.panel.groups(), [mixed])
         a, b, c = [node["session_id"] for node in mixed["members"]]
-        self.panel.enable(a, True)
+        self.assertTrue(mixed['enabled'])
         request = {"graph_id": mixed["graph_id"], "revision": mixed["revision"], "request_id": "r1",
                    "operation": "request", "sender_id": b, "peer_id": a, "instruction": "mixed"}
         with self.assertRaises(PermissionError):
@@ -77,6 +237,44 @@ class CodexPanelTest(unittest.TestCase):
         graph = self.panel.save_group(spec | {"topology": "graph", "links": [], "revision": mixed["revision"]})
         self.assertNotEqual(graph["graph_id"], mixed["graph_id"])
         self.assertEqual(graph["topology"], "graph")
+
+    def test_claimed_desktop_interruption_releases_only_matching_leaf(self):
+        group = self.panel.save_group({"root_thread":"A","threads":["A","B"],"template":"star",
+                                       "desktop_root":True,"desktop_children":True})
+        root = group["root_id"]
+        self.panel.enable(root,True)
+        req = dict(root_id=root,child_id=group["links"][0]["child_id"],workspace_access="read")
+        first, second = [self.panel.dispatch(dict(req,instruction=i))["task_id"] for i in ("one","two")]
+        self.panel._cycle()
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        self.rpc.queues["B"].pop()
+        self.assertEqual(self.exchange.claim(tokens["B"])["task_id"],first)
+        original = self.rpc.call
+        turns = []
+        def read(method, params, **kw):
+            result = original(method, params, **kw)
+            if method == "thread/read":
+                result["thread"]["turns"] = turns
+            return result
+        self.rpc.call = read
+        def cycle():
+            self.panel._wake_checks.clear()
+            self.panel._cycle()
+            return self.exchange.task_status(tokens["A"],first)
+        turns.append({"status":"failed","items":[]})
+        self.assertEqual(cycle()["status"],"running")
+        turns.append({"status":"inProgress","items":[{"type":"userMessage",
+            "content":self.rpc.additions[0]["input"]}]})
+        self.assertEqual(cycle()["status"],"running")
+        turns[-1]["status"] = "interrupted"
+        turns[-1]["completedAt"] = None
+        self.assertEqual(cycle()["status"],"running")
+        turns[-1]["completedAt"] = 1000
+        self.assertEqual(cycle()["status"],"failed")
+        self.assertEqual(self.exchange.claim(tokens["B"])["task_id"],second)
+        self.assertEqual(cycle()["status"],"failed")
+        self.assertEqual(self.exchange.task_status(tokens["A"],second)["status"],"running")
 
     def test_quota_before_claim_reissues_wake_once(self):
         now = 1000
@@ -139,13 +337,43 @@ class CodexPanelTest(unittest.TestCase):
         tasks = self.panel.tasks(group["root_id"])
         self.assertIn("workspace_busy", [t.get("wait_reason") for t in tasks])
 
+    def test_message_wake_on_original_codex_thread(self):
+        now = self.exchange._clock()
+        self.exchange._clock = lambda: now
+        group = self.panel.save_group({"root_thread":"A","threads":["A","B"],"template":"star",
+                                       "desktop_root":True,"desktop_children":True})
+        graph = self.panel.save_group({"group_id":group["root_id"],"threads":["A","B"],
+            "topology":"graph","template":"mesh","revision":group["revision"]})
+        self.assertTrue(graph["enabled"])
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id, token FROM codex_tree_sessions"))
+        receiver = self.exchange.authenticate(tokens["B"])
+        self.exchange.graph.send(tokens["A"], graph["graph_id"], graph["revision"],
+                                 "send", "secret-payload", peer_id=receiver)
+        self.rpc.status["B"] = "idle"
+        with patch.object(self.panel, "_open_desktop_thread") as activate:
+            self.panel._cycle()
+            now += 16
+            self.panel._cycle()
+            now += 35
+            self.panel._cycle()
+            activate.assert_called_once_with("B")
+        self.assertEqual([x["threadId"] for x in self.rpc.additions], ["B"])
+        prompt = self.rpc.additions[0]["input"][0]["text"]
+        self.assertIn("禁止 return_task", prompt)
+        self.assertNotIn("secret-payload", prompt)
+        expected = self.panel._next_task(receiver)
+        self.assertIn(expected["task_id"], prompt)
+        self.assertEqual(self.exchange.claim(tokens["B"], expected=expected)["kind"], "message_wake")
+        self.assertIsNone(self.panel._next_task(receiver))
+
     def test_graph_switch_and_deliver_to_first_peer(self):
         original = self.panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star"})
         graph = self.panel.save_group({"group_id": original["root_id"], "threads": ["A", "B", "C"],
                                       "topology": "graph", "template": "mesh", "revision": original["revision"]})
         self.assertEqual(len(graph["edges"]), 3)
         self.assertEqual(graph["links"], [])
-        self.panel.enable(graph["root_id"], True)
+        self.assertTrue(graph['enabled'])
         a, b, c = [member["session_id"] for member in graph["members"]]
         self.assertEqual(a, graph["root_id"])
         request = {"operation": "request", "graph_id": graph["graph_id"], "sender_id": c, "peer_id": a,
@@ -256,8 +484,8 @@ class CodexPanelTest(unittest.TestCase):
             "path": str(self.path.parent), "sessionIds": ids,
         }}}, "global": {"archivedSessionIds": [ids[0]]}}
         (storage / "workspace.json").write_text(json.dumps(index), encoding="utf-8")
-        with (patch("agentlink.host.dsh_desktop.find_conversation_log", return_value=self.path),
-              patch("agentlink.host.dsh_desktop.writer_status", return_value="busy") as writer,
+        with (patch("agent_harness.dsh_desktop.find_conversation_log", return_value=self.path),
+              patch("agent_harness.dsh_desktop.writer_status", return_value="busy") as writer,
               patch.object(catalog, "_metadata", side_effect=lambda native, _: {"title": "标题 " + native})):
             first = self.panel.history("dsh", "标题", None)
             self.assertEqual(len(first["sessions"]), 40)
@@ -271,7 +499,7 @@ class CodexPanelTest(unittest.TestCase):
         self.assertEqual(self.panel.external_sessions(), [])
 
     def test_opencode_history_preserves_native_id_and_normalizes_timestamps(self):
-        with patch("agentlink.opencode.history_catalog._client") as client:
+        with patch("tree_node_opencode.history_catalog._client") as client:
             client.return_value.request.return_value = {"data": [{
                 "id": "ses_native", "title": "原会话", "location": {"directory": "工作区"},
                 "time": {"updated": 1796542224252},
@@ -282,25 +510,12 @@ class CodexPanelTest(unittest.TestCase):
             })
         self.assertEqual(self.panel.external_sessions(), [])
 
-    def test_panel_names_before_and_after_binding(self):
-        self.panel.rename_native("codex", "A", "负责人")
-        self.panel.rename_native("dsh", "A", "分析员")
-        self.panel.rename_native("opencode", "A", "开发者")
-        group = self.panel.save_group({"root_thread":"A","threads":["A","B"],"template":"star"})
-        self.assertEqual(group["members"][0]["label"], "负责人")
-        self.panel.rename_native("codex", "A", "审核员")
-        self.assertEqual(self.panel.groups()[0]["members"][0]["label"], "审核员")
-        reopened = CodexPanel(self.exchange, self.path.parent, 8000, rpc=self.rpc)
-        self.assertEqual(reopened.node_names(), {"codex:A":"审核员","dsh:A":"分析员","opencode:A":"开发者"})
-        with self.assertRaises(ValueError):
-            self.panel.rename_native("codex", "B", " ")
-
     def test_session_titles_read_originals_without_changing_group_labels(self):
         group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star"})
         with patch.object(self.rpc, "call", return_value={"thread": {"id": "A", "name": "更新的 Codex 标题"}}):
             self.assertEqual(self.panel.session_titles("codex", ["A"]), {"A": "更新的 Codex 标题"})
-        with (patch("agentlink.host.codex_panel.discover_service", return_value={"present": True}),
-              patch("agentlink.host.codex_panel.OpenCodeClient.from_service") as factory):
+        with (patch("agent_harness.codex_panel.discover_service", return_value={"present": True}),
+              patch("agent_harness.codex_panel.OpenCodeClient.from_service") as factory):
             factory.return_value.get_session.return_value = {"id": "ses_a", "title": "更新的 OpenCode 标题"}
             self.assertEqual(self.panel.session_titles("opencode", ["ses_a"]), {"ses_a": "更新的 OpenCode 标题"})
         with patch.object(self.panel.dsh_desktop, "list", return_value=[{"native_session_id": "dsh-a", "title": "更新的 DeepSeek 标题"}]) as catalog:
@@ -309,8 +524,8 @@ class CodexPanelTest(unittest.TestCase):
         self.assertEqual(self.panel.groups(), [group])
 
     def test_opencode_prepare_reuses_identity_and_keeps_sessions_separate(self):
-        with (patch("agentlink.host.codex_panel.discover_service", return_value={"present": True}),
-              patch("agentlink.host.codex_panel.OpenCodeClient.from_service") as factory):
+        with (patch("agent_harness.codex_panel.discover_service", return_value={"present": True}),
+              patch("agent_harness.codex_panel.OpenCodeClient.from_service") as factory):
             client = factory.return_value
             client.tree_plugin_active.return_value = True
             client.get_session.side_effect = lambda native: {
@@ -381,6 +596,70 @@ class CodexPanelTest(unittest.TestCase):
         self.exchange.result(token, first["task_id"], 1, "completed", "first result")
         self.assertIsNone(self.exchange.claim(token, expected=expected))
         self.assertEqual(self.exchange.claim(token)["task_id"], second["task_id"])
+
+    def test_desktop_activation_only_once_for_idle_head_across_restart(self):
+        now = self.exchange._clock()
+        self.exchange._clock = lambda: now
+        group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star",
+                                       "desktop_root": True, "desktop_children": True})
+        self.panel.dispatch({"root_id": group["root_id"], "child_id": group["links"][0]["child_id"],
+                             "instruction": "test"})
+        with patch.object(CodexPanel, "_open_desktop_thread") as activate:
+            self.panel._cycle()
+            now += 16
+            self.panel._cycle()  # active user turn
+            self.rpc.status["B"] = "notLoaded"
+            self.rpc.queues["B"].insert(0, {"id": "user", "clientUserMessageId": "user"})
+            now += 16
+            self.panel._cycle()
+            self.rpc.queues["B"].pop(0)
+            self.panel._cycle()
+            activate.assert_not_called()
+            now += 16
+            self.panel._cycle()
+            activate.assert_called_once_with("B")
+            restarted = CodexPanel(self.exchange, self.path.parent, 8000, rpc=self.rpc)
+            restarted._cycle()
+            now += 35
+            restarted._cycle()
+            activate.assert_called_once_with("B")
+            self.assertEqual(restarted._status["B"]["state"], "等待桌面领取")
+        self.assertEqual(len(self.rpc.additions), 1)
+        self.assertFalse(self.rpc.starts or self.rpc.configured)
+
+    def test_desktop_board_activation_and_manual_fallback(self):
+        now = self.exchange._clock()
+        self.exchange._clock = lambda: now
+        group = self.panel.save_group({"root_thread":"A", "threads":["A","B"], "template":"star",
+                                       "desktop_root":True, "desktop_children":True})
+        run = self.exchange.board.operator(group["root_id"], group["revision"], "open")
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id,token FROM codex_tree_sessions"))
+        child = group["links"][0]["child_id"]
+        self.exchange.board.agent(tokens["A"], "publish", dict(run_id=run["run_id"], request_id="ask",
+            scope="direct", section="exchange", title="ask", body="secret", target_id=child, requires_reply=True))
+        self.rpc.status["B"] = "idle"
+        with patch.object(self.panel, "_open_desktop_thread", side_effect=OSError("unavailable")) as activate:
+            self.panel._cycle()
+            now += 16
+            self.panel._cycle()
+            self.assertIn("手动打开", self.panel._status["B"]["error"])
+            now += 35
+            self.panel._cycle()
+            activate.assert_called_once_with("B")
+        self.assertEqual(len(self.rpc.additions), 1)
+        self.assertEqual(self.exchange.claim(tokens["B"], expected=self.panel._next_task(child))["kind"], "board_wake")
+
+    def test_desktop_protocol_only_opens_thread_uuid(self):
+        thread = "01234567-89ab-cdef-0123-456789abcdef"
+        with patch("agent_harness.codex_panel.os.startfile", create=True) as launch, patch.dict(
+                "os.environ", {"AGENT_CODEX_DESKTOP_ACTIVATE": "1"}):
+            CodexPanel._open_desktop_thread(thread)
+            with self.assertRaises(ValueError):
+                CodexPanel._open_desktop_thread(thread + "?redirect=other")
+            with patch.dict("os.environ", {"AGENT_CODEX_DESKTOP_ACTIVATE": "0"}), self.assertRaises(OSError):
+                CodexPanel._open_desktop_thread(thread)
+            launch.assert_called_once_with("codex://threads/" + thread)
 
     def test_desktop_retries_only_finished_unclaimed_wakes_and_caps_retries(self):
         group = self.panel.save_group({"root_thread": "A", "threads": ["A", "B"], "template": "star",
@@ -653,7 +932,7 @@ class CodexPanelTest(unittest.TestCase):
             self.panel.start_external(session)
         path.write_text(json.dumps({"tree": child, "dsh": {"session_id": "real-session", "cwd": workspace,
                                                             "require_existing_session": True}}), encoding="utf-8")
-        with patch("agentlink.host.external_worker.subprocess.Popen") as spawn:
+        with patch("agent_harness.external_worker.subprocess.Popen") as spawn:
             spawn.return_value.poll.return_value = None
             self.assertEqual(self.panel.start_external(session)["status"], "starting")
             self.assertEqual(self.panel.start_external(session)["status"], "starting")

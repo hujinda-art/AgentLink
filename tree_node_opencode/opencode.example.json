@@ -1,0 +1,17 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "./tree_node_opencode/plugin",
+      "options": {
+        "stateFile": "data/tree-node-opencode/state.json",
+        "baseUrl": "http://127.0.0.1:8000",
+        "queueUserMessages": true,
+        "pollIntervalMs": 2000,
+        "presenceIntervalMs": 5000,
+        "retryIntervalMs": 2000,
+        "maxWakeAttempts": 8
+      }
+    }
+  ]
+}

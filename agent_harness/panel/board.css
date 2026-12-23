@@ -1,0 +1,26 @@
+#board { min-width: 0; overflow-wrap: anywhere; }
+#board summary { color: var(--green); cursor: pointer; font-weight: 650; }
+#board > summary { color: inherit; font-size: 17px; }
+#board .pill { margin-left: 8px; font-size: 12px; vertical-align: middle; }
+#board :is(p, form, .board-row, .board-card, details) { margin-top: 12px; }
+#board .board-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#board .board-row :is(p, span) { flex: 1 1 230px; margin: 0; min-width: 0; }
+#board label, #board form { display: grid; gap: 8px; min-width: 0; }
+#board form { gap: 12px; }
+#board .board-row label { max-width: 100%; }
+#board :is(input:not([type=checkbox]), textarea, select) { width: 100%; min-width: 0; max-width: 100%; }
+#board textarea { min-height: 96px; }
+#board .board-check { display: flex; align-items: flex-start; gap: 8px; font-weight: 500; }
+#board .board-check input { flex: none; margin: 4px 0 0; }
+#board .board-members { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill,minmax(min(100%,215px),1fr)); }
+#board .board-card, #board :is(#board-review, #board-policy) > details { border: 1px solid var(--line);
+  border-radius: 10px; padding: 14px; background: #f8faf6; }
+#board .board-text { white-space: pre-wrap; max-height: 190px; overflow: auto; }
+#board-current { font-size: 14px; color: var(--green); }
+#board-notice.error { color: #963a20; }
+#board-roles .board-members { margin-top: 12px; }
+#board-policy { padding-top: 12px; border-top: 1px solid var(--line); }
+@media (max-width: 640px) {
+  #board { padding: 14px; }
+  #board button { white-space: normal; }
+}

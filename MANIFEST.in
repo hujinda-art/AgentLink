@@ -1,5 +1,0 @@
-include tests/*.mjs
-include windows/*.py windows/*.cs
-
-include LICENSE SECURITY.md CHANGELOG.md docs/*.md docs/*.png
-include docs/alap-v1/*.json docs/alap-v1/*.md

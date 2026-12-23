@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from agentlink.host.core import Store
-from agentlink.host.sessions import SessionExchange, SessionConflict
-from agentlink.host.session_topology import hybrid_routes
+from agent_harness.core import Store
+from agent_harness.sessions import SessionExchange, SessionConflict
+from agent_harness.session_topology import hybrid_routes
 
 
 def stage(task):
