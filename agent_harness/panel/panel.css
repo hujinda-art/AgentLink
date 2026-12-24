@@ -239,3 +239,10 @@ textarea { min-height: 42px; height: 42px; resize: vertical; }
 .session-source .threads { max-height:min(440px,50vh); overflow-y:auto; padding:3px; }
 .session-source .threads:has(> .empty:only-child) { padding:1px 0 0 14px; }
 .session-source summary:hover { color:var(--green); }
+
+#adapter-settings { margin-top: 12px; font-size: 13px; overflow-wrap: anywhere; }
+#adapter-settings summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+#adapter-settings input { width: 100%; min-width: 0; }
+#adapter-settings a { color: inherit; }
+.adapter-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
+.adapter-row button { flex: none; }

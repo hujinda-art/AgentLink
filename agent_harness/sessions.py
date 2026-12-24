@@ -12,6 +12,7 @@ from time import time
 from uuid import uuid4
 
 from .session_deadlines import SessionDeadlines
+from . import adapter_schema
 from .message_wake import MessageWake
 from .session_recovery import SessionRecovery
 from agent_sessions.collaboration_skill import claim_skill, load_session_skill
@@ -112,6 +113,7 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
         self.board = StrictBoard(self)
         with connect() as db:
             self.init_message_wakes(db)
+            db.executescript(adapter_schema.TABLE)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS agent_sessions (
                     id TEXT PRIMARY KEY, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE
@@ -660,6 +662,7 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
                             "scope": _text(item["scope"], "scope", limit=300)})
         with self._transaction() as (db, _):
             session = self._session(db, token)
+            self._require_legacy(db, session)
             if discoverable is None:
                 previous = db.execute(
                     "SELECT discoverable FROM agent_session_runtime WHERE session_id=?", (session,),
@@ -693,25 +696,34 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
             raise ValueError("active 必须是布尔值")
         with self._transaction() as (db, staged):
             session = self._session(db, token)
-            if active:
-                db.execute("INSERT OR IGNORE INTO agent_session_workers VALUES (?)", (session,))
-                self._leases.setdefault(session, {})[lease] = self._clock() + self._presence_ttl
-            else:
-                leases = self._leases.get(session, {})
-                leases.pop(lease, None)
-                if not leases:
-                    self._leases.pop(session, None)
-            if active and db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=? AND automatic=1",
-                                     (session,)).fetchone():
-                self._resume_node(db, staged, session)
-            if active and self._presence(db,session)["status"] == "online":
-                for row in db.execute("""SELECT t.* FROM agent_tasks t JOIN agent_pauses p ON p.task_id=t.id
-                        WHERE t.child_id=? AND t.status='suspended' AND p.reason='waiting_available'""",
-                        (session,)).fetchall():
-                    self._resume(db,staged,row)
-            if not active:
-                self._check_workers(db, staged)
-            return {"presence": self._presence(db, session)}
+            self._require_legacy(db, session)
+            return self._set_presence(db, staged, session, lease, active)
+
+    @staticmethod
+    def _require_legacy(db, session):
+        if db.execute("SELECT 1 FROM adapter_connections WHERE session_id=?", (session,)).fetchone():
+            raise SessionConflict("该会话由 ALAP 管理，请通过适配器协议更新")
+
+    def _set_presence(self, db, staged, session, lease, active):
+        if active:
+            db.execute("INSERT OR IGNORE INTO agent_session_workers VALUES (?)", (session,))
+            self._leases.setdefault(session, {})[lease] = self._clock() + self._presence_ttl
+        else:
+            leases = self._leases.get(session, {})
+            leases.pop(lease, None)
+            if not leases:
+                self._leases.pop(session, None)
+        if active and db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=? AND automatic=1",
+                                 (session,)).fetchone():
+            self._resume_node(db, staged, session)
+        if active and self._presence(db,session)["status"] == "online":
+            for row in db.execute("""SELECT t.* FROM agent_tasks t JOIN agent_pauses p ON p.task_id=t.id
+                    WHERE t.child_id=? AND t.status='suspended' AND p.reason='waiting_available'""",
+                    (session,)).fetchall():
+                self._resume(db,staged,row)
+        if not active:
+            self._check_workers(db, staged)
+        return {"presence": self._presence(db, session)}
 
     def _presence(self, db, session, known=None):
         result = self._worker_status(db, session, known)
@@ -1589,7 +1601,7 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
             topology = topology_of(group["graph_id"] if group else None)
             return self._role_skill(db, session, load_session_skill(topology))
 
-    def claim(self, token, *, expected=None, include_skill=False):
+    def claim(self, token, *, expected=None, include_skill=False, connection_id=None):
         if type(include_skill) is not bool:
             raise ValueError("include_skill 必须为布尔值")
         if expected is not None:
@@ -1599,6 +1611,14 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
             _text(expected["task_id"], "task_id", limit=64)
         with self._transaction() as (db, staged):
             child = self._session(db, token)
+            current = db.execute("SELECT connection_id FROM adapter_connections WHERE session_id=?",
+                                 (child,)).fetchone()
+            if current and current[0] != connection_id:
+                raise SessionConflict("ALAP 连接已变化，请检查当前连接")
+            if current and expected is None:
+                raise ValueError("ALAP 领取必须指定 expected")
+            if current and not self._adapter_idle(db, child):
+                return None
             now = self._clock()
             self._expire(db, staged, now)
             if expected is not None and db.execute(
@@ -1746,8 +1766,13 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
         return topology_of(db.execute("SELECT graph_id FROM agent_bindings WHERE id=?",
                                       (task["binding_id"],)).fetchone()[0])
 
-    def _pending_delivery(self, db, child):
-        expected = self._pending_stage(db, child)
+    def _adapter_idle(self, db, child):
+        row = db.execute("SELECT connection_id,state FROM adapter_connections WHERE session_id=?", (child,)).fetchone()
+        return not row or (row["state"] == "idle" and
+                           self._leases.get(child, {}).get(row["connection_id"], 0) > self._clock())
+
+    def _pending_delivery(self, db, child, *, notifications=True):
+        expected = self._pending_stage(db, child, notifications=notifications)
         delivery = {"expected": expected}
         if expected and expected["task_id"].startswith("mail-"):
             tree = self._session_tree(db, child)
@@ -1757,8 +1782,10 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
             delivery["topology"] = topology_of(self._session_tree(db, child)["graph_id"])
         return delivery
 
-    def _pending_stage(self, db, child):
+    def _pending_stage(self, db, child, *, notifications=True):
         candidate = self._claimable(db, child, automatic=True)
+        if not notifications:
+            return candidate[1] if candidate else None
         wake = self.board.pending_wake(db,child,urgent_only=bool(candidate))
         return wake or (candidate[1] if candidate else self._message_offer(db, child))
 
@@ -1790,7 +1817,7 @@ class SessionExchange(MessageWake, Collaboration, SessionRecovery, SessionDeadli
 
     def _claimable(self, db, child, expected=None, *, automatic=False):
         """Use the same eligibility rules for a native wake and its subsequent claim."""
-        if self.board.exchanging(db, child):
+        if not self._adapter_idle(db, child) or self.board.exchanging(db, child):
             return None
         if db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=?", (child,)).fetchone():
             return None

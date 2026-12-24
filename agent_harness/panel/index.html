@@ -47,6 +47,16 @@
         <div id="opencode-sessions" class="threads"></div>
       </details>
       <div id="external-sessions"></div>
+      <details id="adapter-settings">
+        <summary>第三方适配器</summary>
+        <p>导入 adapter.json 只登记声明。插件需在对应客户端启动。</p>
+        <input id="adapter-file" type="file" accept=".json" aria-label="导入适配器声明">
+        <div class="adapter-row">
+          <a href="/tree-panel/adapter-kit.zip" download>下载适配器开发包</a>
+          <button id="adapter-refresh" type="button" class="quiet">刷新</button>
+        </div>
+        <div id="adapter-list" aria-live="polite"></div>
+      </details>
     </aside>
     <div class="workspace">
       <section class="surface" aria-labelledby="topology-title">

@@ -348,6 +348,22 @@ function renderExternal() {
     entry.append(row);
     if (state.external.has(key)) {
       const actions = element("div", "", "external-actions");
+      if (node.catalog_selected && node.backend.startsWith("alap:")) {
+        const remove = element("button", "取消常用", "quiet");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "取消常用 " + displayTitle);
+        remove.addEventListener("click", () => action(async () => {
+          if (node.root_id || node.bound || member) {
+            throw new Error("请先从协作组移出该会话并保存绑定，再取消常用。");
+          }
+          await api("adapters", {action:"select", id:node.backend.slice(5), instance_id:node.instance_id,
+            native_session_id:node.native_session_id, selected:false});
+          if (state.selected.includes(key)) chooseMember(key, false);
+          await loadExternal();
+          note("已取消常用，原会话仍保留在历史记录中。");
+        }));
+        actions.append(remove);
+      }
       actions.append(node.backend === "opencode" && node.native_session_id
         ? renameButton("opencode", node.native_session_id, displayTitle)
         : renameButton("external", node.session_id, displayTitle));
@@ -1090,6 +1106,37 @@ function renderHistory() {
   for (const card of history.rows.values()) {
     const row = element("div", "", "external-entry");
     const button = element("button", "", "quiet outline");
+    if (history.harness.startsWith("alap:")) {
+      const {id, instance_id} = card.alapSource;
+      button.type = "button";
+      button.textContent = card.selected ? "移出侧栏" : "接入侧栏";
+      button.onclick = async () => {
+        button.disabled = true;
+        const status = get("history-status");
+        try {
+          const selected = !card.selected;
+          await api("adapters", {action:"select", id, instance_id, native_session_id:card.native_session_id, selected});
+          card.selected = selected;
+          button.textContent = selected ? "移出侧栏" : "接入侧栏";
+          status.textContent = selected ? "正在连接原会话…" : "已移出侧栏";
+          for (let i=0; i<12; i++) {
+            await loadExternal();
+            if (!selected) break;
+            if ([...state.external.values()].some(n => n.backend === "alap:" + id &&
+                n.native_session_id === card.native_session_id && n.instance_id === instance_id)) {
+              status.textContent = "已接入，请在侧栏勾选并保存绑定。";
+              break;
+            }
+            if (i === 11) status.textContent = "选择已保存，等待适配器连接。请稍后刷新外部节点。";
+            else await new Promise(resolve => setTimeout(resolve, 500));
+          }
+        } catch (err) { status.textContent = err.message; }
+        finally { button.disabled = false; }
+      };
+      row.append(historyDetails(card), button);
+      list.append(row);
+      continue;
+    }
     const key = favoriteKey(history.harness, card.native_session_id);
     const harness = history.harness;
     const update = () => {
@@ -1128,6 +1175,24 @@ async function loadHistory(more = false) {
   if (history.search) query.set("search", history.search);
   if (more && history.cursor) query.set("cursor", history.cursor);
   try {
+    if (history.harness.startsWith("alap:")) {
+      const {instances} = await api("adapters");
+      if (request !== history.request) return;
+      const id = history.harness.slice(5);
+      const sources = instances.filter(i => i.id === id);
+      for (const source of sources) {
+        for (const card of source.sessions) {
+          if (!(card.title + " " + (card.workspace || "")).toLowerCase().includes(history.search.toLowerCase())) continue;
+          history.rows.set(JSON.stringify([source.instance_id,card.native_session_id]), {
+            ...card, alapSource:{id, instance_id:source.instance_id}, updated_at:card.updated_at_ms/1000,
+            title:sources.length > 1 ? source.instance_id + " · " + card.title : card.title
+          });
+        }
+      }
+      status.textContent = sources.some(i => i.online) ? "找到 " + history.rows.size + " 条会话，接入后可在侧栏绑定。" :
+        "正在等待适配器上报，请稍后点击搜索刷新，或在第三方适配器中检查连接。";
+      return;
+    }
     const result = await api("history?" + query);
     if (request !== history.request) return;
     for (const card of result.sessions) history.rows.set(card.native_session_id, card);
@@ -1279,8 +1344,18 @@ get("refresh-external").addEventListener("click", async () => {
   await loadExternal();
   await Promise.all([loadDshDesktop(), refreshTitles()]);
 });
-get("open-history").addEventListener("click", () => {
+get("open-history").addEventListener("click", async () => {
   get("history-dialog").showModal();
+  const select = get("history-harness");
+  try {
+    const {manifests} = await api("adapters");
+    const previous = select.value;
+    for (const option of [...select.options]) if (option.value.startsWith("alap:")) option.remove();
+    for (const manifest of manifests) {
+      if (manifest.capabilities.session_discovery) select.add(new Option(manifest.name, "alap:" + manifest.id));
+    }
+    if ([...select.options].some(o => o.value === previous)) select.value = previous;
+  } catch (err) { note(err.message, true); }
   void loadHistory();
 });
 get("history-harness").addEventListener("change", () => loadHistory());
@@ -1479,3 +1554,47 @@ setInterval(async () => {
   } catch {
   }
 }, 3000);
+
+let adapterRequest = 0;
+async function refreshAdapters() {
+  const request = ++adapterRequest;
+  const {manifests, connections, instances} = await api("adapters");
+  if (request !== adapterRequest) return;
+  const list = get("adapter-list");
+  list.replaceChildren();
+  if (!manifests.length && !connections.length) list.append(element("p", "尚未登记第三方适配器。"));
+  for (const m of manifests) {
+    const row = element("div", "", "adapter-row");
+    const count = instances.filter(i => i.id === m.id && i.online).length;
+    row.append(element("span", m.name + " · " + m.version + (m.capabilities.session_discovery ? " · 在线实例 " + count : "")));
+    const remove = element("button", "移除", "quiet");
+    remove.type = "button";
+    remove.onclick = () => action(async () => {
+      if (!confirm("移除 " + m.name + " 的声明？此操作不会卸载本机插件。")) return;
+      await api("adapters", {action:"forget", id:m.id});
+      await refreshAdapters();
+    });
+    row.append(remove);
+    list.append(row);
+  }
+  for (const c of connections) {
+    list.append(element("p", [c.name, c.title, c.state, c.matches ? "" : "声明不一致"].filter(Boolean).join(" · ")));
+  }
+}
+
+get("adapter-settings").addEventListener("toggle", e => {
+  if (e.target.open) refreshAdapters().catch(error => note(error.message, true));
+});
+get("adapter-refresh").onclick = () => action(refreshAdapters);
+get("adapter-file").onchange = e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file) return;
+  void action(async () => {
+    if (file.size > 65536) throw new Error("适配器声明不能超过 64 KiB");
+    const manifest = JSON.parse(await file.text());
+    await api("adapters", {action:"import", manifest});
+    await refreshAdapters();
+    note("声明已登记。请在对应客户端启动适配器。");
+  });
+};

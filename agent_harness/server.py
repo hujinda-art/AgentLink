@@ -144,8 +144,29 @@ def make_handler(harness):
             supplied = self.headers.get("X-Board-Key", "")
             return bool(key and supplied.isascii() and secrets.compare_digest(key, supplied))
 
+        @staticmethod
+        def alap():
+            try:
+                from . import adapter_protocol
+            except ImportError as exc:
+                raise ValueError("ALAP 需要 Pydantic 2，请安装 requirements-mcp.txt 并重启服务") from exc
+            return adapter_protocol
+
         def panel_get(self, url):
             self.panel_guard()
+            if url.path == "/tree-panel/adapter-kit.zip":
+                content = self.alap().adapter_kit()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", "attachment; filename=AgentLink-Adapter-Kit.zip")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(content)
+                return
+            if url.path == "/tree-panel/api/adapters":
+                adapter_inventory = self.alap().adapter_inventory
+                return self.respond(200, adapter_inventory(harness.sessions))
             if serve_switch(self, url.path):
                 return
             if url.path in PANEL_FILES:
@@ -181,6 +202,11 @@ def make_handler(harness):
                 return start_from_panel(self, data)
             self.panel_guard(write=True)
             panel = self.server.panel
+            if path == "/tree-panel/api/adapters":
+                if (self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
+                        or self.headers.get("X-AgentLink-Panel") != "1"):
+                    raise PermissionError("请从本机管理页面提交操作")
+                return 200, self.alap().manage_adapter(harness.sessions, data)
             operator = self.board_authorized()
             if path == "/tree-panel/api/board":
                 if not operator:
@@ -326,7 +352,8 @@ def make_handler(harness):
                 return 200, sessions.collaboration_skill(token)
             if path == "/sessions/claim":
                 return 200, {"task": sessions.claim(token, expected=data.get("expected"),
-                                                    include_skill=data.get("include_skill", False))}
+                                                    include_skill=data.get("include_skill", False),
+                                                    connection_id=data.get("connection_id"))}
             if path == "/sessions/claim/wait-dsh":
                 return 200, sessions.note_waiting_for_dsh(token)
             if path == "/sessions/pending":
@@ -418,6 +445,20 @@ def make_handler(harness):
         def do_POST(self):
             path = urlparse(self.path).path.rstrip("/")
             try:
+                if path.startswith("/adapters/v1/"):
+                    adapter_protocol = self.alap()
+                    try:
+                        self.panel_guard(write=True)
+                        body = self.read_json(path)
+                        result = adapter_protocol.dispatch(harness.sessions, self.session_token(),
+                                                           path[len("/adapters/v1/"):], body)
+                        return self.respond(200, result)
+                    except adapter_protocol.ProtocolError as exc:
+                        return self.respond(exc.status, {"code": exc.code, "versions": adapter_protocol.VERSIONS})
+                    except PermissionError:
+                        return self.respond(403, {"code": "access_denied"})
+                    except ValueError:
+                        return self.respond(400, {"code": "invalid_request"})
                 data = self.read_json(path)
                 if path.startswith("/tree-panel/api/") and hasattr(self.server, "panel"):
                     return self.respond(*self.panel_post(path, data))

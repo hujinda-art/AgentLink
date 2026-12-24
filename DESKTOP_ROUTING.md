@@ -64,3 +64,17 @@ $py = '.\.venv\Scripts\python.exe'
 在开发版根目录使用 Python 3.11 及安装了 MCP 依赖的虚拟环境，运行 `.\.venv\Scripts\python.exe install_router.py`。首次安装会备份原有客户端配置和指向本项目的全局 Skill 链接，路径为 `~/.agentlink-router`。此目录包含本机配置，请勿上传。切换端口、移动项目或更新 OpenCode 插件后重新运行安装脚本，随后重启客户端。Codex 的共享入口使用开发版项目中的 Python 环境和路由代码，开发目录应保持可用。
 
 开发版读取项目 .env 的 PORT 和 AGENT_DB_PATH。发行版读取 AGENTLINK_HOME（默认 ~/.agentlink）下 .env 的 AGENTLINK_PORT 和 AGENT_DB_PATH。所有实例需要独立的固定端口和数据库。OpenCode 按原始工作目录匹配节点，状态目录为各自的 data/tree-node-opencode。DeepSeek 使用[独立的共享插件安装脚本](tree_node_dsh/desktop-plugin.md)。
+
+## 开发版适配器
+
+在开发版源码根目录安装依赖。已有共享入口且插件已更新的用户可以跳过后两条安装命令。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe install_router.py
+.\.venv\Scripts\python.exe -m tree_node_dsh.install_desktop
+```
+
+Codex 和 OpenCode 使用第一条安装脚本，DeepSeek 桌面端使用第二条。重启更新过的客户端和开发版服务。保留每个实例独立的凭据、数据目录及端口。
+
+其它 Harness 可从开发版面板的「第三方适配器」下载开发包，按 [ALAP 文档](agent_harness/adapter_kit/README.md) 接入。导入 adapter.json 后，需在目标客户端运行插件。声明支持会话发现的适配器上报目录后，即可从历史会话选择原会话。旧版适配器默认只收正式任务，普通消息与黑板提醒需显式启用。

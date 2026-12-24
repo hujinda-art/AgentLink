@@ -30,8 +30,18 @@ def exercise(page, server, exchange):
     def field(name):
         return page.locator("#" + name)
 
+    field("adapter-settings").locator("summary").click()
+    field("adapter-file").set_input_files({
+        "name": "adapter.json", "mimeType": "application/json",
+        "buffer": b'{"id":"lab-editor","name":"Lab Editor","version":"1.0.0","transport":"http",'
+                  b'"protocol_versions":["1.0"],"skill_mode":"dynamic",'
+                  b'"capabilities":{"session_discovery":true,"skill_loading":true}}',
+    })
+    expect(field("adapter-list")).to_contain_text("Lab Editor")
+    field("adapter-settings").locator("summary").click()
     field("mode-graph").click()
     field("open-history").click()
+    expect(field("history-harness").locator('option[value="alap:lab-editor"]')).to_have_count(1)
     entries = field("history-results").locator("button")
     expect(entries).to_have_count(3)
     for index in range(3):
