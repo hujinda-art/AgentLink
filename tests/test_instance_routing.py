@@ -10,6 +10,49 @@ from agentlink.host import instances
 from agentlink.mcp import ToolError, _desktop_session
 
 
+class DevelopmentLinkTest(unittest.TestCase):
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(instances, "LINK", self.base/"link.txt"))
+        self.enterContext(patch.object(instances, "FLEET", self.base))
+        self.enterContext(patch.object(instances, "MANIFEST", self.base/"instances.json"))
+        self.enterContext(patch.object(instances, "NAME", "release"))
+        self.handler = SimpleNamespace(
+            server=SimpleNamespace(server_port=18765),
+            headers={"Host": "127.0.0.1:18765", "Origin": "http://127.0.0.1:18765", "X-Tree-Panel": "instances"},
+            lifecycle=SimpleNamespace(status=lambda: {}),
+        )
+
+    def test_missing_or_moved_checkout(self):
+        self.assertIn("link-dev", instances.inventory(self.handler)["dev_error"])
+        with self.assertRaises(ValueError):
+            instances.link_dev(self.base)
+        self.assertFalse(instances.LINK.exists())
+        instances.LINK.write_text(str(self.base), encoding="utf8")
+        with self.assertRaises(ValueError):
+            instances.operate(self.handler, {"action": "create", "name": "dev3"})
+        self.assertFalse(instances.MANIFEST.exists())
+        instances.link_dev(None)
+        self.assertFalse(instances.LINK.exists())
+
+    def test_create_uses_local_configuration_only(self):
+        extra = dict(name="release2", port=18766, status="offline", release=True)
+        with patch.object(instances, "development", return_value={"instances": [extra]}) as bridge:
+            instances.link_dev(self.base)
+            self.assertIn(extra, instances.inventory(self.handler)["instances"])
+            with self.assertRaises(ValueError):
+                instances.operate(self.handler, dict(name="release2", action="create"))
+            bridge.reset_mock()
+            for body in (dict(name="dev3", action="create", root="other"),
+                         dict(name="dev/../bad", action="create")):
+                with self.assertRaises(ValueError):
+                    instances.operate(self.handler, body)
+            bridge.assert_not_called()
+            bridge.return_value = dict(name="dev3", port=21003)
+            self.assertEqual(instances.operate(self.handler, dict(name="dev3", action="create"))[0], 200)
+            bridge.assert_called_once_with(self.base.resolve(), "create", "dev3")
+
+
 class DesktopRoutingTest(unittest.TestCase):
     def test_unique_online_binding(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))

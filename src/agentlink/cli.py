@@ -24,6 +24,8 @@ def main():
     for name, help_text in (("init", "初始化配置"), ("stop", "停止当前实例"), ("status", "检查服务状态"),
                             ("doctor", "检查环境和数据"), ("paths", "显示目录"), ("mcp", "启动 stdio MCP")):
         commands.add_parser(name, help=help_text)
+    commands.add_parser("link-dev", help="关联受信任的开发版源码目录").add_argument("root", type=Path)
+    commands.add_parser("unlink-dev", help="解除开发版关联，不停止已有进程")
     commands.add_parser("ui", help="启动或复用服务并打开 Harness 管理页")
     for name in ("install", "uninstall", "integrations"):
         command = commands.add_parser(name, help={"install": "安装接入组件", "uninstall": "恢复安装前配置",
@@ -44,6 +46,11 @@ def main():
         if args.command in ("install", "uninstall", "integrations"):
             from .integrations import run
             return run(args)
+        if args.command in ("link-dev", "unlink-dev"):
+            from .host.instances import link_dev
+            link_dev(getattr(args, "root", None))
+            print("开发版关联已更新，请刷新面板")
+            return 0
         return execute(args.command, requested)
     except (OSError, ValueError, RuntimeError, sqlite3.Error) as exc:
         parser.exit(1, f"AgentLink  {exc}\n")

@@ -26,7 +26,7 @@
   dialog.innerHTML = `<form>
     <h2 id="instance-heading">新建通信进程</h2>
     <p>自动分配本机端口，使用独立的会话绑定和任务队列。创建后进入新面板。</p>
-    <label hidden>版本<select name="edition"><option value="release">发行版</option></select></label>
+    <label>版本<select name="edition"><option value="release">发行版</option><option value="dev">开发版</option></select></label>
     <label>进程名称<input name="instance" autocomplete="off" required spellcheck="false"></label>
     <small>保留版本前缀，后接 1 至 24 个小写字母、数字、短横线或下划线。</small>
     <div class="instance-offline"></div>
@@ -39,7 +39,7 @@
   const name = form.elements.instance;
   const progress = form.querySelector("[role=status]");
   const offline = form.querySelector(".instance-offline");
-  let starting = false;
+  let starting = false, devError = "";
   const picker = bar.querySelector("select");
   const button = bar.querySelector("button");
   const notice = bar.querySelector("[role=status]");
@@ -65,6 +65,7 @@
     create.hidden = !data.can_create;
     current = data.current || "";
     entries = data.instances;
+    devError = data.dev_error || "";
     const labels = {current: "", online: " · 在线", offline: " · 离线", unverified: " · 未确认"};
     picker.replaceChildren();
     if (!current) picker.add(fallback());
@@ -176,7 +177,7 @@
         return;
       }
       const path = location.pathname;
-      const keepPage = path === "/tree-panel/harness";
+      const keepPage = next.release && path === "/tree-panel/harness";
       location.assign("http://127.0.0.1:" + next.port + (keepPage ? path : "/tree-panel"));
     } catch {
       notice.textContent = "无法确认进程状态，请刷新";
@@ -190,6 +191,9 @@
     let number = 2;
     while (entries.some(item => item.name === edition.value + number)) number++;
     name.value = edition.value + number;
+    const reason = edition.value === "dev" ? devError : "";
+    progress.textContent = reason;
+    form.querySelector("button[type=submit]").disabled = Boolean(reason);
   }
   function showOffline() {
     offline.replaceChildren();
@@ -204,7 +208,7 @@
     }
   }
   async function launch(action, id) {
-    if (starting) return;
+    if (starting || (action === "create" && edition.value === "dev" && devError)) return;
     if (action === "create" && (!id.startsWith(edition.value) ||
         !/^[a-z0-9_-]{1,24}$/.test(id.slice(edition.value.length)))) {
       progress.textContent = "名称需以 " + edition.value + " 开头，请检查后缀。";
@@ -230,6 +234,7 @@
     } finally {
       starting = false;
       for (const control of form.elements) control.disabled = false;
+      if (edition.value === "dev" && devError) form.querySelector("button[type=submit]").disabled = true;
     }
   }
   function openDialog(startOnly) {
@@ -239,7 +244,6 @@
     edition.value = "release";
     suggest();
     showOffline();
-    progress.textContent = "";
     dialog.showModal();
   }
   create.onclick = () => openDialog(false);
