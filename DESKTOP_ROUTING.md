@@ -28,7 +28,7 @@
 
 | 实例名 | 端口 | 数据目录 |
 |---|---:|---|
-| dev | 项目 .env 的 PORT，本机 8765 | 项目 data |
+| dev | 项目 .env 的 PORT，默认 8000 | 项目 data |
 | dev2 | 8766 | 项目 data/instances/dev2/data |
 | release | 发行版 AGENTLINK_PORT，默认 18765 | ~/.agentlink/data |
 | release2 | 18766 | ~/.agentlink/data/instances/release2/data |

@@ -2,15 +2,65 @@
 
 本分支提供开发版源码和 Strict 协作黑板。需要安装发行版时请参阅 [main 分支](https://github.com/hujinda-art/AgentLink/tree/main)。两个版本的目录布局不同，请在独立目录运行，并使用不同的数据库和端口。
 
-开发环境使用 Python 3.11。基础服务只依赖标准库。需要 MCP 时，在虚拟环境中运行 `python -m pip install -r requirements-mcp.txt`。
+## 开发版快速配置
 
-在 Windows 上运行 `python -m agent_harness.server`，使用启动日志中的地址打开 `/tree-panel`。先添加历史会话，再勾选至少两条，选择拓扑并保存绑定。通过页顶的「进程管理」操作已登记的服务。
+适用于 Windows PowerShell 和 Python 3.11。只想体验面板可先跳过客户端安装。已有桌面会话沿用各自客户端的模型和额度，启动面板无需填写模型密钥。
 
-[多进程启动及 Codex、DeepSeek、OpenCode 路由](DESKTOP_ROUTING.md)
+### 下载与启动
 
-在 Windows 上双击 `启动 Tree 多进程.cmd` 会同时启动两套开发版服务，只打开一个网页标签。在页顶「进程」下拉框中切换在线实例。第一套沿用原数据库，第二套使用独立的会话绑定、队列、黑板和适配器目录。请给两个任务选择不同的原生对话，写文件时分开工作目录。
+已下载开发版 ZIP 的用户，请解压并进入含有 `agent_harness` 和 `requirements-mcp.txt` 的目录，从第二个命令块开始。保留发行版时，请用两个独立目录。
 
-点击页顶「＋ 新建进程」可创建开发版或发行版实例，也可启动之前登记的离线实例。端口自动分配，实例名和端口保存在本机。
+```powershell
+git clone --branch codex/development --single-branch https://github.com/hujinda-art/AgentLink.git AgentLink-dev
+Set-Location AgentLink-dev
+```
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe -m agent_harness.instances start dev --open
+```
+
+下次使用只运行最后一行。若系统只有 `python` 命令，可用 `python -m venv .venv` 创建环境。开发版默认打开 [本机面板](http://127.0.0.1:8000/tree-panel)，实际端口以终端输出为准。若需要换端口，请先停止实例，在开发版根目录的 `.env` 中设置 `PORT`，然后再配置客户端。
+
+### 让桌面会话接入
+
+先安装并登录需要协作的客户端。下面的脚本会修改当前用户的客户端配置，按需执行。已经使用共享路由的用户，请避免在发行版管理页重复接管同一配置。
+
+| 客户端 | 在开发版根目录执行 |
+| --- | --- |
+| Codex 和 OpenCode | `.\.venv\Scripts\python.exe install_router.py` |
+| DeepSeek Harness 桌面端 | `.\.venv\Scripts\python.exe -m tree_node_dsh.install_desktop` |
+
+第一条脚本会**同时配置 Codex 和 OpenCode**，需要已有的 `%USERPROFILE%\.codex\config.toml`（设置了 `CODEX_HOME` 时以该目录为准）。仅使用 OpenCode 且没有 Codex 配置时，请按 [OpenCode 独立接入说明](tree_node_opencode/README.md) 操作。使用 Codex 时还需支持 App Server 的 Codex CLI。
+
+完全退出并重新打开已配置的客户端，打开对应工作区。点击「添加历史会话」，将两条对话加入侧栏并勾选，选择「Tree · 层级」和主会话，点击「保存绑定」。在主会话要求把 `17 × 23` 委托给子会话，检查「任务与回包」里的执行者、完成状态和结果 `391`。如果同一会话绑定了多个服务，明确指定 `tree_service=dev`。
+
+![开发版协作面板，示例组含一个主会话和两个子会话](docs/panel.png)
+
+### 切换进程与版本
+
+在开发版根目录运行以下命令。每个实例独立保存绑定、任务和数据库。多实例同时写入时，请使用不同的工作目录和原生对话。
+
+```powershell
+.\.venv\Scripts\python.exe -m agent_harness.instances status
+.\.venv\Scripts\python.exe -m agent_harness.instances start dev dev2 --open
+```
+
+也可双击 `启动 Tree 多进程.cmd`。在页顶「进程」切换实例，用「＋ 新建进程」创建独立实例。「进程管理」可启动离线实例，也可停止或重启当前实例。普通重启等待任务完成，强制重启可能中断任务。
+
+![新建通信进程窗口](docs/instances.png)
+
+**同时运行发行版**时，先按 [main 安装说明](https://github.com/hujinda-art/AgentLink/tree/main) 在同级目录 `AgentLink` 安装发行版 Python 包。等任务完成后停止单独启动的发行版服务，再在开发版目录执行以下命令。若发行版目录名称不同，请替换第一行的相对路径。
+
+```powershell
+$env:AGENTLINK_PYTHON = (Resolve-Path '..\AgentLink\.venv\Scripts\python.exe').Path
+.\.venv\Scripts\python.exe -m agent_harness.instances start dev release --open
+```
+
+该环境变量只在当前 PowerShell 及子进程中生效。直接双击发行版多进程脚本时，启动器默认查找开发版根目录下的 `AgentLink-release/.venv/Scripts/python.exe`。详见[多进程与桌面路由](DESKTOP_ROUTING.md)。
+
+### 协作黑板与拓扑
 
 开发版可按已保存的协作组启用 [Strict 协作黑板](STRICT_BOARD.md)。在面板选择本机管理密钥，按需开放 L2 临时讨论区、L3 名单区域与决策区、L4 公告、匿名求助和任务计数。普通广播在 Strict 下关闭，任务与私信按授权取回正文。独立页面 `/tree-panel/blackboard` 可查看方向权限矩阵、审批申请和管理记录，也可分别开启管理员审核、匿名求助和区域问题调度。
 
@@ -18,7 +68,7 @@
 
 默认由单个 agent 回答。内置问答服务使用 Python 标准库，支持 Tree 和 Graph 两种多 Agent 流程。已有的 Codex、DeepSeek、OpenCode 和 Python 会话可以通过同一本机服务组成独立协作组，各组可分别选择拓扑。原生客户端需相应的适配器或 MCP。
 
-**使用现有会话建图** 请打开 [协作面板](http://127.0.0.1:8000/tree-panel)，选「Graph · 平级」。详见 [Graph 操作指南与协议](GRAPH.md)。在 Windows 上也可双击项目根目录的 `启动 Tree.cmd` 打开同一面板。
+**使用现有会话建图** 请打开 [协作面板](http://127.0.0.1:8000/tree-panel)，选「Graph · 平级」。详见 [Graph 操作指南与协议](GRAPH.md)。
 
 ## Hybrid 混合拓扑
 
@@ -49,7 +99,9 @@
 
 演示模式返回占位文字，配置真实模型后可生成实际回答。Tree 的执行依赖当前进程的内存，服务重启时会将上次中断的运行标记为失败，用户可重新提交。服务面向可信的本机开发环境，默认监听 `127.0.0.1`。
 
-## 启动
+## 内置问答服务（可选）
+
+以下参数控制 `/ask` 的内置问答流程。只用已有桌面会话时，无需切换 `AGENT_MODE` 或重复启动服务。
 
 需要 Python 3.10 或更高版本，Windows PowerShell 和 Linux/macOS 均可使用。进入项目目录后：
 
@@ -58,14 +110,6 @@ python -m agent_harness.server
 ```
 
 如果 Windows 的 Python 启动器可用，也可以用 `py -m agent_harness.server`。服务默认监听 `http://127.0.0.1:8000`。
-
-本机如果只有为本项目测试下载的便携版 Python，且它仍在系统临时目录，可在项目目录下这样启动（便携版默认不将当前目录加入模块搜索路径）：
-
-```powershell
-& "$env:TEMP\agent-harness-python-3.13.7\python.exe" -c "import sys; sys.path.insert(0, '.'); from agent_harness.server import main; main()"
-```
-
-临时目录可能被系统清理；长期使用建议在你的虚拟机中安装标准 Python。
 
 ### 切换单 / 多 agent 模式
 
@@ -372,11 +416,11 @@ HTTP 和 MCP 客户端可以给每次新派发传唯一的 `request_id`。派发
 
 ### 在浏览器中组织已有的 Codex 对话
 
-Windows 上可双击项目根目录的 `启动 Tree.cmd`。它会启动或复用本机 Tree 服务，并在默认浏览器打开面板。快捷入口启动的服务日志位于 `data/tree-launch.log`。
+在开发版根目录运行 `.\.venv\Scripts\python.exe -m agent_harness.instances start dev --open` 可启动或复用开发版服务。快捷入口启动的服务日志位于 `data/tree-launch.log`。
 
 在项目根目录启动本机服务后，打开 [Tree 协作面板](http://127.0.0.1:8000/tree-panel)。面板通过本机安装的 Codex CLI 获取已保存的会话列表。它会保留所选 Codex 原线程的身份，即使重启 Python 服务也可以重新打开已保存的协作组。
 
-在侧栏点击「添加历史会话」，选择 Codex、DeepSeek 或 OpenCode，再搜索会话并点击「加入侧栏」。侧栏选择保存在当前浏览器，当前协作组的成员也会自动显示。「取消常用」只移除侧栏收藏。勾选会话或点击「接入」并保存后，才建立绑定。在 OpenCode 一次性安装用户级插件后，点击「接入」会自动登记选定的 OpenCode 原会话。安装步骤见 [OpenCode 适配说明](tree_node_opencode/README.md#从-tree-面板接入多条原会话)。
+在侧栏点击「添加历史会话」，选择 Codex、DeepSeek 或 OpenCode，再搜索会话并点击「加入侧栏」。侧栏选择保存在当前浏览器，当前协作组的成员也会自动显示。「取消常用」只移除侧栏收藏。勾选会话或点击「接入」并保存后，才建立绑定。安装 OpenCode 插件后，勾选会话并保存绑定即可登记原会话。安装步骤见 [OpenCode 适配说明](tree_node_opencode/README.md#从-tree-面板接入多条原会话)。
 
 1. 新建 Tree 组时，选中至少两个会话。任一已接入的会话都可以设为主会话，支持全部由外部节点组成的树。选择星型、链型或自定义关系后保存。链型把根放在第一位，其他成员按选取顺序排列。已保存的 Tree 保持原根，换根前先处理未完成任务，再解除绑定并重新建组。
 2. 对于 DeepSeek 和 OpenCode，重载原生插件后直接在原会话要求分工。插件通过 `tree_load_skill` 读取共享规则，通过 `tree_list_children` 核对身份和直属下级。单项和多项均用 `tree_delegate_many`，返回任务 ID 时用 `graph_task_status`，返回批次 ID 时用 `graph_batch_status`。这两个查询工具在 Tree 和 Graph 中通用。仅根节点可按用户要求调用 `tree_configure` 或 `tree_move_node`。
