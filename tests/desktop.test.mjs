@@ -5,7 +5,19 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
 import {buildPrompt, createTreePoller, requestIdFor} from '../src/agentlink/dsh/desktop.mjs'
-import {taskTools, encodeSessionRequest, hostOrigin} from '../src/agentlink/host/tree_task_tools.mjs'
+import {stateDirectories, taskTools, encodeSessionRequest, hostOrigin} from '../src/agentlink/host/tree_task_tools.mjs'
+
+test('desktop adapters discover only valid local instance directories', () => {
+  const base = mkdtempSync(join(tmpdir(), 'fleet-'))
+  const file = join(base, 'release-instances.json')
+  try {
+    for (const key of ['tree-node-opencode','tree-node-dsh']) {
+      const primary = join(base, key)
+      writeFileSync(file, JSON.stringify({release2: 21000, 'release/../other': 21001, release3: -1}))
+      assert.deepEqual(stateDirectories(primary), [primary, join(base, 'instances','release2','data',key)])
+    }
+  } finally { unlinkSync(file); rmdirSync(base) }
+})
 
 test('batch preflight measures encoded bytes before sending', () => {
   const data = {context: '测'.repeat(24000)}
@@ -33,7 +45,7 @@ const expected = {task_id: 'abc123', attempt: 1, stage: 2}
 const session = {id: 'session-1'}
 const task = {...expected, instruction: '只读检查 README'}
 
-function fixture(topology = 'tree', autoRetry = false) {
+function fixture(topology = 'tree', autoRetry = false, notice = false) {
   const calls = []
   const prompts = []
   const results = ['buffered', 'completed']
@@ -44,12 +56,12 @@ function fixture(topology = 'tree', autoRetry = false) {
       calls.push({path, auth: init.headers.Authorization, payload: JSON.parse(init.body)})
       const skill = {name: topology + '-session-collaboration', body: '共享规则'}
       const reply = {
-        '/sessions/dsh-desktop/pending': {expected, topology}, '/sessions/presence': {},
+        '/sessions/dsh-desktop/pending': {expected: notice ? {...expected,task_id:'mail-test'} : expected, topology}, '/sessions/presence': {},
         '/sessions/graph/describe': {graph_id: 'abc', revision: 1},
         '/sessions/graph/request': {status: 'queued'},
         '/sessions/graph/send': {status: 'queued'},
         '/sessions/load-skill': skill,
-        '/sessions/claim': {task: {...task, skill: JSON.parse(init.body).include_skill ? skill : undefined}},
+        '/sessions/claim': {task: {...(notice ? {kind:'message_wake'} : task), skill: JSON.parse(init.body).include_skill ? skill : undefined}},
         '/sessions/extension-request': {status: 'extension_requested'},
         '/sessions/task-message': {status: 'queued'},
         '/sessions/wait-updates': {status: 'waiting_subtask'},
@@ -249,4 +261,20 @@ test('managed plugins follow port changes and reject invalid host records', () =
     unlinkSync(path)
     rmdirSync(folder)
   }
+})
+
+test('mail wake reads inbox without returning a result', async () => {
+  const {poller,calls,prompts} = fixture('hybrid',false,'mail')
+  try {
+    await poller.pollOnce()
+    assert.match(JSON.stringify(prompts), /消息提醒/)
+    poller.observe(session,{type:'user/message',data:{source:{rpcId:prompts[0].requestId}}})
+    assert.equal((await poller.claim()).task.kind,'message_wake')
+    const [,,,prepare,allow] = taskTools.find(item=>item[0]==='graph_messages')
+    await poller.taskTool(prepare,{after:0},allow)
+    poller.observe(session,{type:'turn/end'})
+    await poller.pollOnce()
+    assert.ok(calls.some(x=>x.path==='/sessions/graph/messages'))
+    assert.ok(!calls.some(x=>x.path==='/sessions/result'))
+  } finally {poller.stop()}
 })

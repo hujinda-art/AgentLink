@@ -140,6 +140,8 @@ class MCPIntegrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(receipt, await call("C", "request_collaboration", request))
             task_id = receipt["tasks"][0]["task_id"]
             expected = {"task_id": task_id, "attempt": 1, "stage": 1}
+            # New groups receive automatically. Explicitly disable to exercise the opt-out guard.
+            panel.enable(group["root_id"], False)
             self.assertIsNone((await call("A", "claim_task", {"expected": expected}))["task"])
             panel.enable(group["root_id"], True)
             claim = await call("A", "claim_task", {"expected": expected})

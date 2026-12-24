@@ -3,6 +3,14 @@ name: hybrid-session-collaboration
 description: 在已有 Hybrid 混合会话间请求协作、发消息、广播、汇总回包或修改图连接时使用。收到 Hybrid 自动领取提示，或用户要求处理图中协作请求的超时、加时、暂停恢复或接管时也使用。
 ---
 
+发起协作前用 get_collaboration_context 获取当前角色、直连节点和可派发方向。统一入口 dispatch_task 使用当前 revision、稳定 request_id、目标 target_id 与 binding_id。Graph 和 Hybrid 还要传 graph_id。执行已有任务时带上当前 upstream。统一入口默认只读，写入须声明 workspace_access 和所需资源。
+dispatch_policy 默认 atomic。允许部分成功时选择 best_effort 并检查 rejected。必须保留离线目标时选择 wait_available，仍受总时限约束。delivery_policy 默认 inherit_on_takeover。敏感交付用 private 禁止跨级读取，确需上一级提前读取已完成成果才用 share_upstream。
+
+收到会话消息提醒时按指定 expected 领取。若为空就结束。领到 `kind=message_wake` 时只处理 notifications，没有新委托，禁止调用 return_task。按事件中的真实 task_id 查询，不能把 mail- 编号当作任务 ID。
+- graph_message 或正式任务带 graph_mail_pending 时，用 read_graph_messages 从 after=0 读取，处理后用 next_after 再读确认，直到收完。
+- task_message 用 read_task_updates 查阅。回包用 get_task_status 核实，处理后 acknowledge=true。加时请求按任务决定是否批准。
+- 只在有实质内容时答复，不互发收悉。其他主题的提醒不会恢复等待中的任务阶段。
+
 # Hybrid 混合协作
 
 先确认当前客户端和实际工具。正文以 Codex 工具名描述操作。若收到 `task.skill`，说明本阶段已经领取，直接按 `task.skill.native_tools` 和 `invocation` 调用本端工具，跳过重复领取。普通协作回合用 `tree_load_skill` 时按返回的同名字段执行。工具权限和参数以当前客户端为准，未提供的操作不可调用。

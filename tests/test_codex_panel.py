@@ -232,6 +232,36 @@ class CodexPanelTest(unittest.TestCase):
         tasks = self.panel.tasks(group["root_id"])
         self.assertIn("workspace_busy", [t.get("wait_reason") for t in tasks])
 
+    def test_message_wake_on_original_codex_thread(self):
+        now = self.exchange._clock()
+        self.exchange._clock = lambda: now
+        group = self.panel.save_group({"root_thread":"A","threads":["A","B"],"template":"star",
+                                       "desktop_root":True,"desktop_children":True})
+        graph = self.panel.save_group({"group_id":group["root_id"],"threads":["A","B"],
+            "topology":"graph","template":"mesh","revision":group["revision"]})
+        self.assertTrue(graph["enabled"])
+        with self.exchange._connect() as db:
+            tokens = dict(db.execute("SELECT thread_id, token FROM codex_tree_sessions"))
+        receiver = self.exchange.authenticate(tokens["B"])
+        self.exchange.graph.send(tokens["A"], graph["graph_id"], graph["revision"],
+                                 "send", "secret-payload", peer_id=receiver)
+        self.rpc.status["B"] = "idle"
+        with patch.object(self.panel, "_open_desktop_thread") as activate:
+            self.panel._cycle()
+            now += 16
+            self.panel._cycle()
+            now += 35
+            self.panel._cycle()
+            activate.assert_called_once_with("B")
+        self.assertEqual([x["threadId"] for x in self.rpc.additions], ["B"])
+        prompt = self.rpc.additions[0]["input"][0]["text"]
+        self.assertIn("禁止 return_task", prompt)
+        self.assertNotIn("secret-payload", prompt)
+        expected = self.panel._next_task(receiver)
+        self.assertIn(expected["task_id"], prompt)
+        self.assertEqual(self.exchange.claim(tokens["B"], expected=expected)["kind"], "message_wake")
+        self.assertIsNone(self.panel._next_task(receiver))
+
     def test_graph_switch_and_deliver_to_first_peer(self):
         original = self.panel.save_group({"root_thread": "A", "threads": ["A", "B", "C"], "template": "star"})
         graph = self.panel.save_group({"group_id": original["root_id"], "threads": ["A", "B", "C"],

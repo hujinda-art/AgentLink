@@ -173,7 +173,7 @@ class SessionRecovery(QuotaRecovery):
             self._task_event(db, staged, task, "taken_over")
         elif task["status"] != "taken_over":
             raise SessionConflict("只能接管已暂停的直属任务，查看或汇总前请先接管")
-        results = self._subtask_results(db, task)
+        results = self._subtask_results(db, task, takeover=True)
         pending = db.execute(f"""SELECT 1 FROM agent_subtasks s JOIN agent_tasks t ON t.id=s.task_id
             WHERE s.upstream_id=? AND s.upstream_attempt=? AND t.status IN {ACTIVE_STATUSES}""",
             (key, task["attempt"])).fetchone()

@@ -11,7 +11,8 @@ from threading import Thread
 from urllib.parse import parse_qs, urlparse
 
 from agentlink import service, storage
-from . import adapter_protocol
+from . import adapter_protocol, instances
+from .process_control import controlled_handler
 from .config import HOME, database, load_env, port as configured_port
 from .codex_panel import CodexPanel
 from .codex_rpc import CodexError
@@ -22,6 +23,9 @@ from .sessions import DispatchRequestConflict, SessionConflict, TopologyChanged
 
 PROJECT = HOME
 PANEL_FILES = {
+    "/tree-panel/instances.js": ("instances.js", "text/javascript"),
+    "/tree-panel/instances.css": ("instances.css", "text/css"),
+    "/tree-panel/rose.css": ("rose.css", "text/css"),
     "/tree-panel/harness": ("harness.html", "text/html"),
     "/tree-panel/harness.js": ("harness.js", "text/javascript"),
     "/tree-panel/harness.css": ("harness.css", "text/css"),
@@ -144,6 +148,10 @@ def make_handler(harness):
 
         def panel_get(self, url):
             self.panel_guard()
+            if url.path == instances.ENDPOINT:
+                return self.respond(200, instances.inventory(self))
+            if url.path == instances.ENDPOINT + "/status":
+                return self.respond(200, self.lifecycle.status())
             if url.path == "/tree-panel/adapter-kit.zip":
                 content = Path(__file__).with_name("adapter-kit.zip").read_bytes()
                 self.send_response(200)
@@ -197,6 +205,8 @@ def make_handler(harness):
 
         def panel_post(self, path, data):
             self.panel_guard(write=True)
+            if path == instances.ENDPOINT:
+                return instances.operate(self, data)
             panel = self.server.panel
             if path in ("/tree-panel/api/harness", "/tree-panel/api/adapters"):
                 from .installation import process
@@ -288,9 +298,13 @@ def make_handler(harness):
                                                   data.get("revision"))
             if path == "/sessions/graph/describe":
                 return 200, sessions.graph.describe(token)
+            if path == "/sessions/collaboration-context":
+                return 200, sessions.collaboration_context(token)
+            if path == "/sessions/dispatch-task":
+                return 201, sessions.dispatch_task(token, data)
             if path == "/sessions/graph/request":
                 return 201, sessions.graph.request(token, data.get("tasks"), data.get("graph_id"), data.get("revision"),
-                                                   data.get("request_id"), data.get("upstream"))
+                                                   data.get("request_id"), data.get("upstream"), data.get("dispatch_policy","atomic"))
             if path == "/sessions/graph/send":
                 return 201, sessions.graph.send(token, data.get("graph_id"), data.get("revision"),
                                                 data.get("request_id"), data.get("text"), peer_id=data.get("peer_id"),
@@ -304,6 +318,7 @@ def make_handler(harness):
                                               data.get("context", ""), upstream=data.get("upstream"),
                                               topology_revision=data.get("topology_revision"),
                                               binding_id=data.get("binding_id"), request_id=data.get("request_id"),
+                                              delivery_policy=data.get("delivery_policy","inherit_on_takeover"),
                                               workspace_access=data.get("workspace_access", "write"),
                                               read_files=data.get("read_files"), write_files=data.get("write_files"),
                                               stage_timeout_seconds=data.get("stage_timeout_seconds"),
@@ -312,6 +327,7 @@ def make_handler(harness):
             if path == "/sessions/delegate-many":
                 return 201, sessions.delegate_many(token, data.get("tasks"), upstream=data.get("upstream"),
                                                     topology_revision=data.get("topology_revision"),
+                                                    dispatch_policy=data.get("dispatch_policy","atomic"),
                                                     request_id=data.get("request_id"), background=data.get("background", False))
             if path == "/sessions/task-message":
                 return 201, sessions.send_task_message(token, data.get("task_id"), data.get("kind"), data.get("text"),
@@ -482,10 +498,10 @@ def make_handler(harness):
             except Exception:
                 logging.exception("Request failed")
                 self.respond(500, {"error": "服务内部错误"})
-    return Handler
+    return controlled_handler(Handler, harness.store.path)
 
 
-def main(requested=None):
+def main(requested=None, *, external_control=False):
     load_env()
     service.initialize()
     path = database()
@@ -493,10 +509,13 @@ def main(requested=None):
         service.logging_setup()
         try:
             with service.exclusive(path.with_name(path.name + ".lock")):
-                run_host(path, requested)
+                control = run_host(path, requested)
         except Exception:
             logging.exception("Host startup or execution failed")
             raise
+    if not external_control and control and control.restart:
+        with service.exclusive(HOME / "control.lock"):
+            service.start(control.restart.port)
 
 
 def run_host(path, requested):
@@ -517,6 +536,7 @@ def run_host(path, requested):
                 print(f"Agent API listening on http://{host}:{server.server_port} (backend={model.backend}, "
                       f"mode={mode}, configured_topology={topology})", flush=True)
                 server.serve_forever()
+                return server.RequestHandlerClass.lifecycle
     except KeyboardInterrupt:
         pass
     finally:

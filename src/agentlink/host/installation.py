@@ -7,7 +7,7 @@ import time
 
 from . import adapter_protocol as alap
 from agentlink import integrations as installer
-from agentlink.host.config import HOME
+from agentlink.host.config import HOME, FLEET
 from agentlink.service import exclusive
 
 _KEY = secrets.token_bytes(32)
@@ -62,7 +62,7 @@ def process(data):
         token = data["confirmation"]
         if not isinstance(token, dict) or type(token.get("expires")) is not int or token["expires"] < time.time():
             raise ValueError("预览已失效，请重新预览")
-        with exclusive(HOME / "integrations.lock"):
+        with exclusive(FLEET / "integrations.lock"):
             changes = prepare()
             proof = signature(options, changes, token["expires"])
             if not changes or not hmac.compare_digest(proof.encode(), str(token.get("signature")).encode()):

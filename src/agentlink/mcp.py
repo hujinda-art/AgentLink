@@ -45,6 +45,7 @@ class DelegationTask(BaseModel):
 
     child_id: NodeId
     workspace_access: Literal["read", "write"] = "write"
+    delivery_policy: Literal["private","inherit_on_takeover","share_upstream"] = "inherit_on_takeover"
     read_files: Files | None = None
     write_files: Files | None = None
     instruction: Instruction
@@ -52,6 +53,20 @@ class DelegationTask(BaseModel):
     binding_id: NodeId | None = None
     stage_timeout_seconds: Annotated[int, Field(ge=1, description="本子任务每阶段的执行预算，受总时限约束")] | None = None
     task_timeout_seconds: Annotated[int, Field(ge=1, description="本子任务从派发起的总预算，受上级和宿主上限约束")] | None = None
+
+
+class RoutedTask(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_id: NodeId
+    instruction: Instruction
+    binding_id: NodeId | None = None
+    context: Context = ""
+    workspace_access: Literal["read","write"] = "read"
+    delivery_policy: Literal["private","inherit_on_takeover","share_upstream"] = "inherit_on_takeover"
+    read_files: Files | None = None
+    write_files: Files | None = None
+    stage_timeout_seconds: Annotated[int, Field(ge=1)] | None = None
+    task_timeout_seconds: Annotated[int, Field(ge=1)] | None = None
 
 
 class GraphEdge(BaseModel):
@@ -66,6 +81,7 @@ class PeerTask(BaseModel):
 
     peer_id: NodeId
     workspace_access: Literal["read", "write"] = "write"
+    delivery_policy: Literal["private","inherit_on_takeover","share_upstream"] = "inherit_on_takeover"
     read_files: Files | None = None
     write_files: Files | None = None
     instruction: Instruction
@@ -118,6 +134,32 @@ def _run_question(client, question, timeout, topology):
 
 
 def _desktop_session(port, database, ctx, *, returning=None):
+    from .host.instances import registry, directory, live_port
+    from .host.config import database as default_database
+    if port or database.resolve() != default_database().resolve():
+        return _single_desktop(port, database, ctx, returning=returning)
+    matches = []
+    for name in ("release", *registry()):
+        path = database if name == "release" else directory(name)/"data/harness.db"
+        if not path.exists():
+            continue
+        try:
+            client = _single_desktop(None, path, ctx, returning=returning)
+        except _NotBound:
+            continue
+        active = live_port(name)
+        if active:
+            matches.append(_single_desktop(active, path, ctx, returning=returning))
+    if len(matches) != 1:
+        raise ToolError("请确认当前对话已在唯一在线实例中绑定，避免跨实例复用同一原生会话")
+    return matches[0]
+
+
+class _NotBound(ToolError):
+    pass
+
+
+def _single_desktop(port, database, ctx, *, returning=None):
     # Codex supplies threadId in stdio metadata, outside model tool arguments.
     thread = (ctx.request_context.meta or {}).get("threadId")
     if not isinstance(thread, str) or not thread or len(thread) > 128:
@@ -141,7 +183,7 @@ def _desktop_session(port, database, ctx, *, returning=None):
     except sqlite3.Error as exc:
         raise ToolError("无法读取桌面协作绑定，请启动新版 Tree 服务并检查数据库配置。") from exc
     if row is None:
-        raise ToolError("当前对话未以桌面模式加入协作组。请在面板核对绑定和 Codex 运行位置。")
+        raise _NotBound("当前对话未以桌面模式加入协作组。请在面板核对绑定和 Codex 运行位置。")
     return SessionClient(port, row[0])
 
 
@@ -181,6 +223,20 @@ def make_mcp_server(port, *, session_token="", run_timeout=240, harness="python"
         can_manage_tree = True
 
     @mcp.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
+    def get_collaboration_context(ctx: ToolContext) -> dict[str, object]:
+        """协作入口。查看本会话职责、可直连目标、委派方向、当前阶段和权限。"""
+        return request(ctx, "/collaboration-context", {})
+
+    @mcp.tool(structured_output=True)
+    def dispatch_task(ctx: ToolContext, revision: int, request_id: NodeId, tasks: list[RoutedTask],
+                      graph_id: NodeId | None = None, upstream: TaskStage | None = None,
+                      dispatch_policy: Literal["atomic","best_effort","wait_available"]="atomic") -> dict[str,object]:
+        """按上下文的 revision 和 graph_id 向 target_id 正式派单。执行中带 upstream。默认只读。"""
+        return request(ctx,"/dispatch-task",dict(revision=revision,graph_id=graph_id,request_id=request_id,
+            tasks=[t.model_dump(exclude_none=True) for t in tasks],dispatch_policy=dispatch_policy,
+            upstream=upstream.model_dump() if upstream else None),dispatch=True)
+
+    @mcp.tool(structured_output=True, annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
     def get_tree(ctx: ToolContext) -> dict[str, object]:
         """改树或派发前查看拓扑、直属节点的能力来源、负载和 query_context。核对近期任务，避免重复派发。"""
         current_client = caller(ctx)
@@ -203,10 +259,11 @@ def make_mcp_server(port, *, session_token="", run_timeout=240, harness="python"
         ctx: ToolContext, graph_id: NodeId, revision: Annotated[int, Field(ge=1)],
         tasks: Annotated[list[PeerTask], Field(min_length=1, max_length=31)],
         request_id: NodeId, upstream: TaskStage | None = None,
+        dispatch_policy: Literal["atomic","best_effort","wait_available"] = "atomic",
     ) -> dict[str, object]:
         """Graph 或 Hybrid 向 peers 中的平级节点或直属下级派单。每人一项，执行请求期间带上 upstream。重试使用原 request_id。"""
         return request(ctx, "/graph/request", {
-            "graph_id": graph_id, "revision": revision, "tasks": [task.model_dump() for task in tasks],
+            "graph_id": graph_id, "revision": revision, "dispatch_policy":dispatch_policy, "tasks": [task.model_dump() for task in tasks],
             "request_id": request_id, "upstream": upstream.model_dump() if upstream else None,
         }, dispatch=True)
 
@@ -245,6 +302,7 @@ def make_mcp_server(port, *, session_token="", run_timeout=240, harness="python"
     @mcp.tool(structured_output=True)
     def delegate(ctx: ToolContext, child_id: NodeId, instruction: Instruction, context: Context = "",
                  workspace_access: Literal["read", "write"] = "write",
+                 delivery_policy: Literal["private","inherit_on_takeover","share_upstream"] = "inherit_on_takeover",
                  read_files: Files | None = None, write_files: Files | None = None,
                  topology_revision: Annotated[int, Field(ge=0)] | None = None,
                  request_id: NodeId | None = None, binding_id: NodeId | None = None,
@@ -255,7 +313,7 @@ def make_mcp_server(port, *, session_token="", run_timeout=240, harness="python"
         """向直属下级委托。纯只读用 workspace_access=read，默认独占写。background=true 可继续当前阶段，注意 workspace_notice。"""
         return request(ctx, "/delegate", {
             "child_id": child_id, "instruction": instruction, "context": context,
-            "workspace_access": workspace_access,
+            "workspace_access": workspace_access, "delivery_policy":delivery_policy,
             "read_files": read_files, "write_files": write_files,
             "topology_revision": topology_revision, "request_id": request_id, "binding_id": binding_id,
             "upstream": upstream.model_dump() if upstream else None,
@@ -272,10 +330,11 @@ def make_mcp_server(port, *, session_token="", run_timeout=240, harness="python"
         request_id: NodeId | None = None,
         upstream: TaskStage | None = None,
         background: bool = False,
+        dispatch_policy: Literal["atomic","best_effort","wait_available"] = "atomic",
     ) -> dict[str, object]:
         """向多个直属下级并行派发。带 upstream 时，background=true 可继续本阶段并逐个处理回包。"""
         return request(ctx, "/delegate-many", {
-            "tasks": [task.model_dump() for task in tasks], "topology_revision": topology_revision,
+            "dispatch_policy":dispatch_policy, "tasks": [task.model_dump() for task in tasks], "topology_revision": topology_revision,
             "request_id": request_id, "upstream": upstream.model_dump() if upstream else None, "background": background,
         }, dispatch=True)
 
@@ -305,7 +364,7 @@ def make_mcp_server(port, *, session_token="", run_timeout=240, harness="python"
 
     @mcp.tool(structured_output=True)
     def claim_task(ctx: ToolContext, expected: TaskStage | None = None) -> dict[str, object]:
-        """领取或恢复 Tree 委托、Graph 协作请求。在自动领取回合携带指定的 expected，或按用户要求收件。"""
+        """领取或恢复 Tree 委托、Graph 协作请求。自动领取时携带指定 expected。message_wake 只按通知读取消息，不调用 return_task。"""
         return request(ctx, "/claim", {"expected": expected.model_dump()} if expected else {})
 
     @mcp.tool(structured_output=True)
@@ -429,12 +488,14 @@ def main():
             stop = Event()
 
             def heartbeat():
-                path = HOME / "data/tree-node-codex/.adapter-active"
+                from .host.instances import registry, directory
                 while not stop.is_set():
                     try:
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.touch()
-                    except OSError:
+                        for name in ("release", *registry()):
+                            path = directory(name) / "data/tree-node-codex/.adapter-active"
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.touch()
+                    except (OSError, ValueError):
                         pass
                     stop.wait(5)
 

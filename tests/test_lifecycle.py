@@ -35,6 +35,43 @@ class LifecycleTest(unittest.TestCase):
     def register(self):
         return json.loads(self.cli("register", "demo", module="agentlink.sessions"))
 
+    def test_independent_panel_instances(self):
+        import time
+        self.cli("start")
+        parent = self.state()
+        child = self.home / "data/instances/release2"
+        env = dict(self.env, AGENTLINK_FLEET=str(self.home), AGENTLINK_HOME=str(child))
+        self.addCleanup(subprocess.run, [sys.executable, "-I", "-m", "agentlink", "stop"],
+                        env=env, capture_output=True, timeout=35)
+
+        def call(port, **body):
+            origin = f"http://127.0.0.1:{port}"
+            req = Request(origin + "/tree-panel/api/instances",
+                          json.dumps(body).encode() if body else None,
+                          {"Origin": origin, "X-Tree-Panel": "instances", "Content-Type": "application/json"})
+            with urlopen(req, timeout=30) as resp:
+                return json.load(resp)
+
+        port = call(parent["port"], action="create", name="release2")["port"]
+        self.assertNotEqual(port, parent["port"])
+        self.assertTrue((child / "data/harness.db").is_file())
+        info = call(port)
+        self.assertEqual(info["current"], "release2")
+        self.assertEqual([i["status"] for i in info["instances"]], ["online", "current"])
+        control = dict(name="release2", generation=info["control"]["generation"])
+        with self.assertRaises(HTTPError) as exc:
+            call(port, action="force", **control)
+        self.assertEqual(exc.exception.code, 409)
+        call(port, action="stop", **control)
+        for _ in range(100):
+            if not (child / "runtime.json").exists():
+                break
+            time.sleep(.1)
+        self.assertEqual(call(parent["port"])["instances"][1]["status"], "offline")
+        self.assertEqual(call(parent["port"], action="start", name="release2")["port"], port)
+        self.assertNotEqual(call(port)["control"]["generation"], control["generation"])
+        self.assertEqual(parent, self.state())
+
     def test_panel_installation(self):
         self.env.update(HOME=str(self.home), USERPROFILE=str(self.home))
         self.cli("start")

@@ -1,4 +1,5 @@
 /** Deliver Tree work inside the DSH desktop host that owns the original session. */
+import { stateDirectories } from '../host/tree_task_tools.mjs'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
@@ -88,7 +89,7 @@ export function createTreePoller({baseUrl, runtimeFile, token, sessionId, prompt
     if (event.type === 'user/message' && offered?.requestId && event.data.source?.rpcId === offered.requestId) turn = offered
     if (turn && quotaError(event.data?.error)) turn.quota = quotaReset(event.data.error)
     if (event.type !== 'turn/end' || !turn) return
-    if (turn.quota && !turn.returned && !pendingResult) {
+    if (turn.quota && !turn.expected.task_id.startsWith("mail-") && !turn.returned && !pendingResult) {
       pendingResult = {...turn.expected, ...turn.quota, status: 'suspended', content: 'usage_limit_exceeded'}
       turn = null
       offered = null
@@ -112,6 +113,7 @@ export function createTreePoller({baseUrl, runtimeFile, token, sessionId, prompt
     if (turn.task) return nativeClaim(turn.task)
     const current = turn
     const reply = await request('/sessions/claim', {expected: current.expected, include_skill: true})
+    if (current.expected.task_id.startsWith("mail-")) current.returned = true
     current.task = reply.task
     return nativeClaim(current.task)
   }
@@ -141,7 +143,7 @@ export function createTreePoller({baseUrl, runtimeFile, token, sessionId, prompt
     const upstream = current?.task && !current.returned ? current.expected : undefined
     if (!upstream && !allowUserTurn) throw new Error('当前回合没有已领取的 Tree 委托')
     const [path, body] = prepare(args, upstream)
-    if (current && !upstream && (path === '/delegate' || path === '/delegate-many')) {
+    if (current && !upstream && ['/delegate','/delegate-many','/dispatch-task','/graph/request'].includes(path)) {
       throw new Error('委托回合须先领取任务，结束阶段后不能继续派发')
     }
     if (path === '/task-updates' && !body.task_id) throw new Error('请提供要读取更新的 Tree 任务 ID')
@@ -179,10 +181,10 @@ export function apply(ctx, config = {}) {
   const pollers = new Map()
   function discover() {
     const files = [...(config.stateFiles || [])]
-    if (config.stateDirectory) {
+    for (const dir of stateDirectories(config.stateDirectory)) {
       try {
-        for (const name of readdirSync(config.stateDirectory)) {
-          if (/^desktop-[a-f0-9]+\.json$/.test(name)) files.push(join(config.stateDirectory, name))
+        for (const name of readdirSync(dir)) {
+          if (/^desktop-[a-f0-9]+\.json$/.test(name)) files.push(join(dir, name))
         }
       } catch (error) {
         if (error.code !== 'ENOENT') console.warn('[tree-desktop-node]', error.message)

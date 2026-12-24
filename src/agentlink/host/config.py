@@ -4,6 +4,9 @@ from pathlib import Path
 
 HOME = Path(os.environ.get("AGENTLINK_HOME") or Path.home() / ".agentlink").expanduser().resolve()
 ENV_PATH = HOME / ".env"
+FLEET = Path(os.environ.get("AGENTLINK_FLEET") or HOME).resolve()
+if FLEET != HOME and HOME.parent != FLEET / "data/instances":
+    raise ValueError("实例目录与所属服务不匹配")
 
 
 def tree_stage_timeout():

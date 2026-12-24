@@ -4,7 +4,30 @@
 
 [选择通信拓扑](#选择通信拓扑) · [协作面板操作](#协作面板操作) · [配置与排错](docs/guide.md) · [安全与隐私](SECURITY.md) · [更新记录](CHANGELOG.md)
 
-## 1. 从源码安装并启动
+## 选择版本
+
+| 使用场景 | 下载与启动 |
+| --- | --- |
+| 首次接入已有对话，使用 Tree、Graph 或 Hybrid | 使用当前 `main` 分支，按下方步骤安装，运行 `python -m agentlink ui` |
+| 使用 Strict 黑板，或统一管理开发版与发行版 | [开发版源码](https://github.com/hujinda-art/AgentLink/tree/codex/development) · [开发版快速配置](#开发版快速配置) |
+
+两版都能连接已有会话。模型和额度由原客户端提供，启动面板和保存绑定无需另填 API Key。下图使用示例会话展示发行版的星型协作组。
+
+![发行版协作面板，主会话分别连接接口检查和测试验证](docs/panel.png)
+
+## 发行版多进程（从 0.5.0b2 开始）
+
+在协作面板点击「＋ 新建进程」，保留建议名称或输入如 `release-docs`。服务会分配本机端口并打开新进程。通过页顶下拉框切换，点击「进程管理」可启动离线进程、停止或重启当前进程。普通重启等待在途任务完成，等待期间可以取消。强制重启有两次确认，未交付的结果可能丢失。
+
+默认实例为 `release`，新进程的数据库、日志和绑定保存在 `~/.agentlink/data/instances/<名称>`。客户端安装配置由各进程共用。升级后请在 Harness 管理页更新接入并重启客户端。请为不同进程选择不同的原生会话和工作目录。Codex 会拒绝路由到多个在线绑定，DeepSeek 和 OpenCode 对同一会话只使用最先发现的连接。
+
+停止最后一个进程后，用 `python -m agentlink ui` 重新打开默认实例，再从「进程管理」启动其他进程。独立发行版不包含 Strict 黑板。使用开发版共享路由时，统一通过开发版入口管理进程，避免重复登记。
+
+![发行版进程管理](docs/instances.png)
+
+## 1. 安装发行版
+
+如果已有 Windows 版 `AgentLink.exe`，双击并选择「启动并打开工作台」，然后转到第 2 步。关闭启动器窗口后服务仍会运行。使用源码的用户请继续以下步骤。
 
 以下步骤适用于 Windows 10/11 x64 的 PowerShell。准备好 Git 和 Python 3.10 或更高版本（推荐 3.11），并安装、登录要接入的客户端。使用 Codex 时，请确认本机已安装支持 App Server 的 Codex CLI。首次安装需要联网下载 Python 依赖。
 
@@ -36,7 +59,7 @@ python -m venv .venv
 3. **重启并检测。** 完全退出并重新打开刚配置的客户端，进入要协作的工作区，回到网页点击「重新检测」。看到「近 20 秒收到适配器信号」说明适配器近期有活动。尚未接入具体会话时，在线会话数可以为 0。
 4. **进入协作面板。** 点击「完成引导，进入协作面板」。也可以先「跳过配置」，稍后从面板顶部返回。
 
-如果出现「检查失败」或提示接管已有配置，请先查看卡片上的文件路径和原因。使用多服务共享插件或自定义 Skill 时，先确认覆盖会影响哪些服务。可参考[选择通信拓扑](#选择通信拓扑) · [协作面板操作](#协作面板操作) · [配置与排错](docs/guide.md)。
+如果出现「检查失败」或提示接管已有配置，请先查看卡片上的文件路径和原因。使用多服务共享插件或自定义 Skill 时，先确认覆盖会影响哪些服务。可参考[配置与排错](docs/guide.md)。
 
 ![首次配置](docs/setup.png)
 
@@ -51,6 +74,44 @@ python -m venv .venv
 > 请用 Tree 把计算 17 × 23 的任务委托给已绑定的子会话，等它回包后告诉我结果。
 
 在面板的「任务与回包」中确认执行者是选定的子会话、任务已完成，且主会话收到了 **391**。仅凭主会话答对算式无法确认发生过委派。
+
+## 开发版快速配置
+
+适用于 Windows PowerShell 和 Python 3.11。只想体验面板可先跳过客户端安装。已有桌面会话沿用各自客户端的模型和额度，启动面板无需填写模型密钥。
+
+### 下载与启动
+
+已下载开发版 ZIP 的用户，请解压并进入含有 `agent_harness` 和 `requirements-mcp.txt` 的目录，从第二个命令块开始。保留发行版时，请用两个独立目录。
+
+```powershell
+git clone --branch codex/development --single-branch https://github.com/hujinda-art/AgentLink.git AgentLink-dev
+Set-Location AgentLink-dev
+```
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-mcp.txt
+.\.venv\Scripts\python.exe -m agent_harness.instances start dev --open
+```
+
+下次使用只运行最后一行。若系统只有 `python` 命令，可用 `python -m venv .venv` 创建环境。开发版默认打开 [本机面板](http://127.0.0.1:8000/tree-panel)，实际端口以终端输出为准。若需要换端口，请先停止实例，在开发版根目录的 `.env` 中设置 `PORT`，然后再配置客户端。
+
+### 让桌面会话接入
+
+先安装并登录需要协作的客户端。下面的脚本会修改当前用户的客户端配置，按需执行。已经使用共享路由的用户，请避免在发行版管理页重复接管同一配置。
+
+| 客户端 | 在开发版根目录执行 |
+| --- | --- |
+| Codex 和 OpenCode | `.\.venv\Scripts\python.exe install_router.py` |
+| DeepSeek Harness 桌面端 | `.\.venv\Scripts\python.exe -m tree_node_dsh.install_desktop` |
+
+第一条脚本会**同时配置 Codex 和 OpenCode**，需要已有的 `%USERPROFILE%\.codex\config.toml`（设置了 `CODEX_HOME` 时以该目录为准）。仅使用 OpenCode 且没有 Codex 配置时，请按 [OpenCode 独立接入说明](https://github.com/hujinda-art/AgentLink/blob/codex/development/tree_node_opencode/README.md) 操作。使用 Codex 时还需支持 App Server 的 Codex CLI。
+
+完全退出并重新打开已配置的客户端，打开对应工作区。点击「添加历史会话」，将两条对话加入侧栏并勾选，选择「Tree · 层级」和主会话，点击「保存绑定」。在主会话要求把 `17 × 23` 委托给子会话，检查「任务与回包」里的执行者、完成状态和结果 `391`。如果同一会话绑定了多个服务，明确指定 `tree_service=dev`。
+
+需要第二组独立任务时，执行 `.\.venv\Scripts\python.exe -m agent_harness.instances start dev dev2 --open`，通过页顶「进程」切换。每个进程独立保存绑定和任务。请给不同进程分配不同的原生会话和工作目录。
+
+[开发版面板截图](https://github.com/hujinda-art/AgentLink/blob/codex/development/docs/panel.png) · [同时运行两版及配置 Strict 黑板](https://github.com/hujinda-art/AgentLink/tree/codex/development#切换进程与版本)
 
 ## 选择通信拓扑
 
@@ -117,14 +178,19 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m agentlink stop
 ```
 
-使用 Git 克隆的用户可在任务结束后执行以下命令升级。重新打开面板后，到「Harness 管理」检查是否需要更新接入并重启客户端。
+### 通过 Git 更新发行版
+
+在包含 `pyproject.toml` 的发行版仓库根目录打开 PowerShell，确认当前分支是 `main`。先等任务结束，在网页中停止其他发行版实例。以下命令适用于默认实例。每步成功后再执行下一步。
 
 ```powershell
-.\.venv\Scripts\python.exe -m agentlink stop
 git pull --ff-only
-.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\python.exe -m agentlink stop
+.\.venv\Scripts\python.exe -m pip install --upgrade .
 .\.venv\Scripts\python.exe -m agentlink ui
+.\.venv\Scripts\python.exe -m agentlink status
 ```
+
+`git pull` 更新仓库源码。`pip install` 将源码安装到虚拟环境，重新启动后服务才会加载新代码。只运行 `ui` 可能复用已有进程。可对照 `pyproject.toml` 的 `version` 与 `status` 显示的运行版本。到「Harness 管理」检查是否需要更新接入并重启客户端。使用开发版共享路由时请保留原来的路由配置。独立 EXE 需要另行更新。
 
 默认配置和数据库保存在 `%USERPROFILE%\.agentlink`。卸载前请先在「Harness 管理」卸载受管接入，再停止服务，最后移除虚拟环境。
 

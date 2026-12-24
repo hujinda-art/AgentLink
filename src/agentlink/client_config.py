@@ -9,7 +9,7 @@ import shutil
 import sys
 from urllib.parse import unquote
 
-from .host.config import HOME
+from .host.config import FLEET as HOME
 
 ROOT = Path(__file__).resolve().parent
 CLIENTS = ("codex", "dsh", "opencode")

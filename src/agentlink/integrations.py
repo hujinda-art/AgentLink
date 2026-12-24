@@ -8,7 +8,7 @@ import stat
 import tempfile
 
 from .client_config import CLIENTS, ROOT, locations, patch, registration
-from .host.config import HOME
+from .host.config import FLEET as HOME
 from .service import exclusive
 
 RECEIPTS = HOME / "integrations"

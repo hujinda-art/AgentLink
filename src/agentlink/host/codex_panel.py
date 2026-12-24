@@ -2,11 +2,12 @@
 
 import json
 import logging
+import os
 import secrets
 import sys
 from threading import Event, Lock, Thread
 from time import monotonic
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from pathlib import Path
 
 from agentlink.sessions import (GRAPH_SKILL_NAME, GRAPH_SKILL_PATH, HYBRID_SKILL_NAME, HYBRID_SKILL_PATH,
@@ -24,6 +25,8 @@ from .session_topology import group_routes
 from .sessions import SessionConflict, _digest, _text
 
 
+DESKTOP_GRACE_SECONDS = 15
+DESKTOP_CHECK_SECONDS = 30
 EXTERNAL_PREFIX = "external:"
 PRESENCE_LABELS = {"suspended": "已暂停", "online": "在线", "offline": "离线", "unknown": "未上线"}
 
@@ -43,6 +46,7 @@ class CodexPanel:
         self._unloading = set()
         self._retry_at = {}
         self._wake_checks = {}
+        self._desktop_heads = {}
         self._workspace_checked = set()
         self._lock = Lock()
         self._stop = Event()
@@ -259,7 +263,7 @@ class CodexPanel:
                     raise SessionConflict("协作组已变更，请重新打开")
                 tree = exchange._create_tree(db, staged, roster, template, links, topology=topology,
                                              edges=edges, manager_id=manager_id)
-                db.execute("INSERT INTO codex_tree_groups(root_id,desktop_root,desktop_children) VALUES (?,?,?)",
+                db.execute("INSERT INTO codex_tree_groups(root_id,desktop_root,desktop_children,enabled) VALUES (?,?,?,1)",
                            (root, bool(desktop_root), bool(desktop_root) if desktop_children is None else desktop_children))
             else:
                 if type(revision) is not int or current["revision"] != revision:
@@ -902,20 +906,24 @@ class CodexPanel:
                 return None
             return self.sessions._pending_stage(db, session)
 
+    @staticmethod
+    def _wake_table(key):
+        return "message_native_wakes" if key[0].startswith("mail-") else "codex_tree_wakes"
+
     def _wake_row(self, expected):
         key = tuple(expected[field] for field in ("task_id", "attempt", "stage"))
         with self.sessions._connect() as db:
-            row = db.execute("SELECT * FROM codex_tree_wakes WHERE (task_id,attempt,stage)=(?,?,?)", key).fetchone()
+            row = db.execute(f"SELECT * FROM {self._wake_table(key)} WHERE (task_id,attempt,stage)=(?,?,?)", key).fetchone()
         return key, dict(row) if row else None
 
     def _reserve_wake(self, key):
         with self.sessions._transaction() as (db, _):
-            db.execute("INSERT OR IGNORE INTO codex_tree_wakes(task_id,attempt,stage) VALUES (?,?,?)", key)
+            db.execute(f"INSERT OR IGNORE INTO {self._wake_table(key)}(task_id,attempt,stage) VALUES (?,?,?)", key)
 
     def _record_wake(self, key, *, submission=None, turn=None, error=None):
         with self.sessions._transaction() as (db, _):
             db.execute(
-                """UPDATE codex_tree_wakes SET submission_id=coalesce(?,submission_id),
+                f"""UPDATE {self._wake_table(key)} SET submission_id=coalesce(?,submission_id),
                    turn_id=coalesce(?,turn_id),error=? WHERE (task_id,attempt,stage)=(?,?,?)""",
                 (submission, turn, error, *key),
             )
@@ -973,7 +981,7 @@ class CodexPanel:
         self._wake_checks[thread] = (message_id, self.sessions._clock() + 10)
         info = self.rpc.call("thread/read", {"threadId": thread, "includeTurns": True})["thread"]
         quota_retry = record["error"] == "usage_limit_exceeded"
-        if not quota_retry and self._quota_turn(info, record, message_id):
+        if not quota_retry and not expected["task_id"].startswith("mail-") and self._quota_turn(info, record, message_id):
             with self.sessions._connect() as db:
                 row = db.execute("SELECT token FROM codex_tree_sessions WHERE thread_id=?", (thread,)).fetchone()
             if row:
@@ -1008,11 +1016,64 @@ class CodexPanel:
             if not member or self.sessions._pending_stage(db, member[0]) != expected:
                 return False
             return bool(db.execute(
-                """UPDATE codex_tree_wakes SET generation=generation+1,submission_id=NULL,turn_id=NULL,error=NULL
+                f"""UPDATE {self._wake_table((expected["task_id"],))} SET generation=generation+1,submission_id=NULL,turn_id=NULL,error=NULL
                    WHERE task_id=? AND attempt=? AND stage=? AND generation=? AND submission_id=?""",
                 (expected["task_id"], expected["attempt"], expected["stage"], record["generation"],
                  record["submission_id"]),
             ).rowcount)
+
+    @staticmethod
+    def _open_desktop_thread(thread):
+        # Only pass canonical local Codex IDs to the Windows protocol handler.
+        if str(UUID(thread)) != thread.lower():
+            raise ValueError("无效的 Codex 对话 ID")
+        if not hasattr(os, "startfile") or os.getenv("AGENT_CODEX_DESKTOP_ACTIVATE", "1") == "0":
+            raise OSError("未启用桌面自动打开")
+        os.startfile(f"codex://threads/{thread}")
+
+    def _desktop_head(self, thread, expected, key, record, submission):
+        """Nudge a cold desktop once. Only the owning desktop consumes its queue."""
+        now = self.sessions._clock()
+        previous, due = self._desktop_heads.get(thread, (None, 0))
+        if previous != submission:
+            self._desktop_heads[thread] = (submission, now + DESKTOP_GRACE_SECONDS)
+            return
+        if now < due:
+            return
+        if record["activated_submission"] == submission:
+            self._set_status(thread, "等待桌面领取", "请在 Codex 桌面端打开此对话并检查队首消息")
+            return
+        self._desktop_heads[thread] = (submission, now + DESKTOP_GRACE_SECONDS)
+        status = self.rpc.call("thread/read", {"threadId": thread, "includeTurns": False})["thread"]["status"]
+        if status["type"] not in ("idle", "notLoaded"):
+            self._set_status(thread, "等待原回合结束")
+            return
+        # The desktop can drain the queue while thread/read is in flight.
+        head = self.rpc.call("thread/queue/list", {"threadId": thread, "limit": 1})["data"]
+        if not head or head[0]["id"] != submission:
+            self._desktop_heads.pop(thread, None)
+            return
+        with self.sessions._transaction() as (db, staged):
+            self.sessions._expire(db, staged)
+            member = db.execute("""SELECT s.session_id FROM codex_tree_sessions s
+                JOIN agent_session_tree_members m ON m.session_id=s.session_id
+                JOIN codex_tree_groups g ON g.root_id=m.root_id
+                WHERE s.thread_id=? AND g.enabled=1 AND
+                CASE WHEN s.session_id=g.root_id THEN g.desktop_root ELSE g.desktop_children END""",
+                (thread,)).fetchone()
+            if not member or self.sessions._pending_stage(db, member[0]) != expected:
+                return
+            if not db.execute(f"""UPDATE {self._wake_table(key)} SET activated_submission=?
+                WHERE (task_id,attempt,stage)=(?,?,?) AND submission_id=?
+                  AND activated_submission IS NOT ?""", (submission, *key, submission, submission)).rowcount:
+                return
+        try:
+            self._open_desktop_thread(thread)
+        except (OSError, ValueError) as exc:
+            self._set_status(thread, "等待桌面领取", f"{exc}，请手动打开原会话")
+        else:
+            self._desktop_heads[thread] = (submission, now + DESKTOP_CHECK_SECONDS)
+            self._set_status(thread, "已请求打开原会话")
 
     def _deliver(self, thread, expected, *, desktop=False, graph=False):
         key, record = self._wake_row(expected)
@@ -1029,22 +1090,35 @@ class CodexPanel:
                 if page.get("nextCursor") or not self._retry_finished_wake(thread, expected, record, message_id):
                     return
                 message_id = self._wake_id(key, generation + 1)
-            elif queued and record and (desktop or record["turn_id"]):
+            elif queued and record and desktop and record["submission_id"] == queued["id"]:
+                if queue[0]["id"] == queued["id"]:
+                    self._desktop_head(thread, expected, key, record, queued["id"])
+                else:
+                    self._desktop_heads.pop(thread, None)
+                    self._set_status(thread, "等待前序消息")
+                return
+            elif queued and record and record["turn_id"]:
                 return
             if queued is None:
                 mode = topology_of(graph).title() if isinstance(graph, str) else ("Graph" if graph else "Tree")
                 instruction = (f"这是已启用的 {mode} 自动领取回合。"
                                "使用当前会话提供的 MCP（tree_desktop 或 tree_sessions）。"
                                f"调用 claim_task，expected={json.dumps(expected, ensure_ascii=False)}。"
-                               "按 Skill 执行。完成时调用 return_task。"
+                               "按 Skill 执行。graph_mail_pending 为真先读取并确认 read_graph_messages。完成时调用 return_task。"
                                "仍在等消息且当前无独立工作时，可以调用 wait_task_updates 交回本阶段。"
                                f"若没有该任务，结束本轮。唤醒编号 {message_id}")
+                if key[0].startswith("mail-"):
+                    instruction = (f"{mode} 消息提醒，调用 claim_task，expected={json.dumps(expected)}。"
+                                   "空则结束。按 notifications 读取并确认收件箱或任务更新，按需回复。"
+                                   f"本轮没有委托，禁止 return_task。唤醒编号 {message_id}")
                 self._reserve_wake(key)
                 queued = self._enqueue(thread, message_id, self._skill_input(instruction, graph=graph))
                 if not desktop:
                     self._record_wake(key, submission=queued["id"])
             if desktop:
                 self._record_wake(key, submission=queued["id"])
+                if not queue or queue[0]["id"] == queued["id"]:
+                    self._desktop_heads[thread] = (queued["id"], self.sessions._clock() + DESKTOP_GRACE_SECONDS)
                 self._set_status(thread, "已投递到原会话队列")
                 return
             if not queue or not any(item["id"] == queued["id"] for item in queue):

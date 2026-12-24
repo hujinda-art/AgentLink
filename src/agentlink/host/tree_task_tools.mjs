@@ -1,17 +1,31 @@
 /** Tool definitions shared by the OpenCode and DeepSeek session adapters. */
 import { readFileSync, mkdirSync, openSync, closeSync, futimesSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve, basename } from 'node:path'
+
+export function stateDirectories(directory) {
+  if (!directory) return []
+  const dirs = [directory]
+  try {
+    const registry = JSON.parse(readFileSync(resolve(directory, '../release-instances.json'), 'utf8'))
+    for (const [name, port] of Object.entries(registry)) {
+      if (/^release[a-z0-9_-]{1,24}$/.test(name) && Number.isInteger(port) && port >= 1024 && port <= 65535)
+        dirs.push(resolve(directory, '../instances', name, 'data', basename(directory)))
+    }
+  } catch { /* Standalone service without additional instances. */ }
+  return dirs
+}
 
 // This liveness signal carries no thread IDs or credentials. Never block delivery on it.
 export function adapterPulse(directory) {
   if (!directory) return () => {}
-  const tick = () => {
+  const pulse = directory => {
     try {
       mkdirSync(directory, {recursive: true})
       const fd = openSync(join(directory, '.adapter-active'), 'a')
       try { const now = new Date(); futimesSync(fd, now, now) } finally { closeSync(fd) }
     } catch {}
   }
+  const tick = () => stateDirectories(directory).forEach(pulse)
   tick()
   const timer = setInterval(tick, 5000)
   timer.unref?.()
@@ -42,7 +56,7 @@ const access = { type: 'string', enum: ['read', 'write'], description: '纯只�
 export function encodeSessionRequest(path, body) {
   const json = JSON.stringify(body)
   const bytes = Buffer.byteLength(json, 'utf8')
-  const limit = ['/sessions/delegate-many', '/sessions/graph/request'].includes(path) ? 1048576 : 65536
+  const limit = ['/sessions/delegate-many', '/sessions/graph/request', '/sessions/dispatch-task'].includes(path) ? 1048576 : 65536
   if (bytes > limit) throw new Error(`请求为 ${bytes} 字节，超过 ${limit} 字节上限，未发送。请精简内容。`)
   return json
 }
@@ -51,15 +65,20 @@ const graphText = { ...graphRoute, text: { ...text, minLength: 1, maxLength: 800
 
 // Keep native invocation details here. Collaboration policy comes from the host's SKILL.md.
 export function collaborationWake(expected, topology = 'tree') {
+  if (expected.task_id.startsWith('mail-')) return '【会话消息提醒】' + expected.task_id +
+    '。先用 tree_claim_task 领取，空则结束。按 notifications 和 task.skill.native_tools 读取并确认收件箱或任务更新。仅在需要时答复，不回复回执。没有新委托，禁止 tree_return_task。'
   const graph = topology === 'graph'
   return [
     `【${topology === 'hybrid' ? 'Hybrid 协作请求' : graph ? 'Graph 协作请求' : 'Tree 委托'}】task_id=${expected.task_id} attempt=${expected.attempt} stage=${expected.stage}`,
-    '先调用 tree_claim_task。task 为空时结束本轮。读取 task.skill.body，按 task.skill.native_tools 对照当前客户端工具，再执行 task.instruction。',
+    '先调用 tree_claim_task。task 为空时结束本轮。读取 task.skill.body，按 task.skill.native_tools 对照当前客户端工具，再执行 task.instruction。graph_mail_pending=true 时先用 graph_messages 读信并按 next_after 确认。',
     '若没有返回共享 Skill，请停止并报告宿主版本或加载问题。回传使用 tree_return_task，成功后在原窗口简述结果。',
   ].join('\n')
 }
 
+const dispatch_policy = {type:'string',enum:['atomic','best_effort','wait_available']}
+const delivery_policy = {type:'string',enum:['private','inherit_on_takeover','share_upstream']}
 const sharedNames = {
+  get_collaboration_context:'tree_collaboration_context', dispatch_task:'tree_dispatch_task',
   claim_task: 'tree_claim_task', return_task: 'tree_return_task', request_time_extension: 'tree_request_time_extension',
   request_recovery_probe: 'tree_request_recovery_probe',
   control_node: 'tree_control_node', control_task: 'tree_control_task',
@@ -112,6 +131,13 @@ export function quotaError(error) {
 }
 
 export const taskTools = [
+  ['tree_collaboration_context','查看本节点职责、直连方向、任务和权限。',object({}),()=>['/collaboration-context',{}],true],
+  ['tree_dispatch_task','统一派发。传上下文的 revision、graph_id 与 target_id，默认只读。',object({
+    revision:cursor,graph_id:id,request_id:id,dispatch_policy,
+    tasks:{type:'array',minItems:1,maxItems:31,items:object({target_id:id,binding_id:id,instruction:text,
+      context:text,workspace_access:{...access,description:'默认 read，只读。写入须有 write 权限。'},delivery_policy,read_files:files,write_files:files,
+      stage_timeout_seconds:positive,task_timeout_seconds:positive},['target_id','instruction'])}
+  },['revision','request_id','tasks']), (args,upstream)=>['/dispatch-task',{...args,upstream}],true],
   ['tree_load_skill', '用户要求在已有会话中进行 Tree、Graph 或 Hybrid 协作、查进度、处理超时或接管时，先读取当前协作组的共享 Skill。自动领取已提供正文，普通问答无需加载。',
     object({}), () => ['/load-skill', {}], true],
   ['tree_request_recovery_probe', '请求探测直属下级或 Hybrid 管理员同组节点的额度，检查 presence.quota_probe。不可强制恢复。',
@@ -125,9 +151,9 @@ export const taskTools = [
   ['graph_get', '查看 Graph 或 Hybrid 邻居能力、负载、图版本、未读消息及 query_context。先查近期查询与成本提示，再决定是否派发。',
     object({}), () => ['/graph/describe', {}], true],
   ['graph_request', '向 Graph 或 Hybrid 的 peers 中的平级节点或下级发起异步协作。先用 graph_get 确认目标，重试沿用原 request_id。', object({
-    ...graphRoute,
+    ...graphRoute, dispatch_policy,
     tasks: { type: 'array', minItems: 1, maxItems: 31, items: object({
-      peer_id: id, binding_id: id, instruction: text, context: text, workspace_access: access,
+      peer_id: id, binding_id: id, instruction: text, context: text, workspace_access: access, delivery_policy,
       read_files: files, write_files: files,
       stage_timeout_seconds: positive, task_timeout_seconds: positive,
     }, ['peer_id', 'instruction']) },
@@ -167,14 +193,14 @@ export const taskTools = [
     object({revision: cursor, child_id: id, parent_id: id}, ['revision', 'child_id']),
     args => ['/tree/move', args], true],
   ['tree_delegate_many', '用户要求协作时根和中间节点可直接委派直属下级。领取后的委派自动关联本阶段。用树版本、绑定 ID 和稳定的 request_id。', object({
-    topology_revision: cursor, request_id: id,
+    topology_revision: cursor, request_id: id, dispatch_policy,
     tasks: { type: 'array', minItems: 1, items: object({
-      child_id: id, binding_id: id, instruction: text, context: text, workspace_access: access,
+      child_id: id, binding_id: id, instruction: text, context: text, workspace_access: access, delivery_policy,
       read_files: files, write_files: files,
       stage_timeout_seconds: { type: 'integer', minimum: 1 }, task_timeout_seconds: { type: 'integer', minimum: 1 },
     }, ['child_id', 'binding_id', 'instruction']) },
-  }), ({ tasks, ...fields }, upstream) => [tasks.length === 1 ? '/delegate' : '/delegate-many', {
-    ...fields, ...(tasks.length === 1 ? tasks[0] : { tasks }), upstream, background: Boolean(upstream),
+  }), ({ tasks, ...fields }, upstream) => [tasks.length === 1 && !fields.dispatch_policy ? '/delegate' : '/delegate-many', {
+    ...fields, ...(tasks.length === 1 && !fields.dispatch_policy ? tasks[0] : { tasks }), upstream, background: Boolean(upstream),
   }], true],
   ['tree_send_message', '向指定任务的另一方发送消息，重试请沿用 request_id。', object({
     task_id: id, kind: { type: 'string', enum: ['note', 'question', 'answer', 'progress'] },

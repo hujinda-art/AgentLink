@@ -77,7 +77,7 @@ class SessionGraph:
                 "unread_messages": self._unread(db, group["graph_id"], session),
             }
 
-    def request(self, token, tasks, graph_id, revision, request_id, upstream=None):
+    def request(self, token, tasks, graph_id, revision, request_id, upstream=None, dispatch_policy="atomic"):
         graph_id = _text(graph_id, "graph_id", limit=64)
         if type(revision) is not int or revision < 1:
             raise ValueError("请提供当前图版本 revision")
@@ -92,7 +92,7 @@ class SessionGraph:
             prepared.append(fields)
         return self.exchange._dispatch_tasks(
             token, prepared, upstream, revision, _text(request_id, "request_id", limit=64),
-            background=True, graph_id=graph_id,
+            background=True, graph_id=graph_id, dispatch_policy=dispatch_policy,
         )
 
     def check_dependencies(self, db, sender, recipients, outer, graph_id):
@@ -210,6 +210,7 @@ class SessionGraph:
                        (seq,graph_id,message_id,topic_id,sender_id,recipient_id,expires_at) VALUES (?,?,?,?,?,?,?)""",
                     (seq, graph_id, message_id, topic_id, sender, recipient, host._clock() + host._unread_payload_ttl),
                 )
+                host._new_mail(db, recipient, seq, graph_id, sender)
                 db.execute(
                     """UPDATE agent_tasks SET status='resumable', expires_at=?
                        WHERE child_id=? AND topic_id=? AND status='waiting_subtask' AND updates_after<?

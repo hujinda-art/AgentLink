@@ -8,7 +8,7 @@ ACTIVE_STATUSES = "('queued','resumable','running','overdue','waiting_subtask','
 
 
 def request_limit(path):
-    if path in ("/sessions/delegate-many", "/sessions/graph/request"):
+    if path in ("/sessions/delegate-many", "/sessions/graph/request", "/sessions/dispatch-task"):
         return 1024 * 1024
     return 64 * 1024
 

@@ -285,7 +285,8 @@ def dispatch(host, token, action, data):
             offer = host._pending_delivery(db, sid)
             expected = offer["expected"]
             event = None
-            if expected:
+            # ALAP v1 advertises executable stages only. Never fabricate a job for a notification.
+            if expected and not expected["task_id"].startswith("mail-"):
                 key = "{task_id}:{attempt}:{stage}".format(**expected)
                 event = dict(type="task.available", event_id=key, **offer)
             return {"protocol_version": row["protocol"], "session_id": sid, "event": event}

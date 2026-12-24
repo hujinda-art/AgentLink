@@ -174,12 +174,33 @@ def stop():
             raise Busy("宿主锁仍在使用，无法确认实例身份，未发送停止请求")
         return None
     marker = HOME / ("stop-" + state["instance"])
+    # On Windows the profile and frozen executable can stay open after the
+    # file lock is released. Wait on this specific process, never signal it.
+    handle = None
+    if os.name == "nt":
+        import _winapi
+        try:
+            handle = _winapi.OpenProcess(0x00100000, False, state["pid"])  # SYNCHRONIZE
+        except (OSError, OverflowError):
+            pass
+    try:
+        return _wait_for_stop(state, marker, handle)
+    finally:
+        if handle is not None:
+            _winapi.CloseHandle(handle)
+
+
+def _wait_for_stop(state, marker, handle):
     marker.touch()
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         current = read_state()
         if not locked() or (current and current["instance"] != state["instance"]):
             marker.unlink(missing_ok=True)
+            if handle is not None:
+                import _winapi
+                if _winapi.WaitForSingleObject(handle, 5000) == _winapi.WAIT_TIMEOUT:
+                    raise RuntimeError("宿主已释放锁，但尚未完全退出，请稍后重试")
             return state
         time.sleep(0.1)
     raise RuntimeError("停止请求已发出，宿主尚未退出，请查看日志")

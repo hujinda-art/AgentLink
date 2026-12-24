@@ -13,6 +13,8 @@ from uuid import uuid4
 
 from . import adapter_protocol
 from .session_deadlines import SessionDeadlines
+from .collaboration import Collaboration
+from .message_wake import MessageWake
 from .session_recovery import SessionRecovery
 from agentlink.sessions.collaboration_skill import load_session_skill
 from .session_graph import SessionGraph
@@ -71,7 +73,7 @@ class PendingWrites:
     events: dict[int, EventPayload] = field(default_factory=dict)
 
 
-class SessionExchange(SessionRecovery, SessionDeadlines):
+class SessionExchange(Collaboration, MessageWake, SessionRecovery, SessionDeadlines):
     """SQLite owns task state, envelopes and delivery acknowledgements."""
 
     def __init__(self, connect, *, stage_timeout, queue_timeout=300, inbox_capacity=8, clock=time,
@@ -106,6 +108,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
         self._leases = {}
         self.graph = SessionGraph(self)
         with connect() as db:
+            self.init_message_wakes(db)
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS agent_sessions (
                     id TEXT PRIMARY KEY, label TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE
@@ -279,8 +282,12 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 db.execute("ALTER TABLE agent_tasks ADD COLUMN alert_seq INTEGER")
             if "paused_seconds" not in columns:
                 db.execute("ALTER TABLE agent_tasks ADD COLUMN paused_seconds REAL NOT NULL DEFAULT 0")
+            if "delivery_policy" not in {r[1] for r in db.execute("PRAGMA table_info(agent_tasks)")}:
+                db.execute("ALTER TABLE agent_tasks ADD COLUMN delivery_policy TEXT NOT NULL DEFAULT 'inherit_on_takeover'")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS agent_executing ON agent_tasks(child_id) "
                        "WHERE status IN ('running','overdue')")
+            if "activated_submission" not in {r["name"] for r in db.execute("PRAGMA table_info(codex_tree_wakes)")}:
+                db.execute("ALTER TABLE codex_tree_wakes ADD COLUMN activated_submission TEXT")
             self._load_recovery(db, EventPayload)
 
     def _upgrade_deadlines(self, db):
@@ -450,6 +457,9 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
         for recipient in (task["parent_id"], task["child_id"]):
             seq = self._notify(db, staged, recipient, kind, task["id"], content)
             if recipient == task["parent_id"] and (kind in FOLLOWUP_EVENTS or kind == "suspended"):
+                if kind in TASK_REPORT_EVENTS and not db.execute(
+                        "SELECT 1 FROM agent_subtasks WHERE task_id=?", (task["id"],)).fetchone():
+                    self._queue_notice(db, recipient, seq, task["binding_id"])
                 # A synchronous join consumes its own replies without a separate inbox reader.
                 # _payload_dependencies keeps the actual data until the coordinator is finished.
                 if kind in RESULT_EVENTS and self._collecting_result(db, task):
@@ -668,6 +678,11 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
         if active and db.execute("SELECT 1 FROM agent_suspended_nodes WHERE session_id=? AND automatic=1",
                                  (session,)).fetchone():
             self._resume_node(db, staged, session)
+        if active and self._presence(db,session)["status"] == "online":
+            for row in db.execute("""SELECT t.* FROM agent_tasks t JOIN agent_pauses p ON p.task_id=t.id
+                    WHERE t.child_id=? AND t.status='suspended' AND p.reason='waiting_available'""",
+                    (session,)).fetchall():
+                self._resume(db,staged,row)
         if not active:
             self._check_workers(db, staged)
         return {"presence": self._presence(db, session)}
@@ -1192,7 +1207,20 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 raise PermissionError("只有任务发起会话可以确认回包")
             self._expire(db, staged)
             task = self._get_task(db, token, task_id)
-            return self._task_view(db, session, task, acknowledge, staged)
+            view = self._task_view(db, session, task, acknowledge, staged)
+            if task["parent_id"] == session:
+                shared = []
+                for row in db.execute("""SELECT t.id,t.child_id,e.seq FROM agent_subtasks s
+                        JOIN agent_tasks t ON t.id=s.task_id
+                        JOIN agent_session_events e ON e.task_id=t.id AND e.session_id=t.parent_id
+                        WHERE s.upstream_id=? AND s.upstream_attempt=? AND t.status='completed'
+                        AND t.delivery_policy='share_upstream' AND e.event='completed'""",(task_id,task["attempt"])):
+                    body = self._payload(row["seq"])
+                    if body:
+                        shared.append({"task_id":row["id"],"child_id":row["child_id"],"output":body["output"]})
+                if shared:
+                    view["shared_results"] = shared
+            return view
 
     def _task_view(self, db, session, task, acknowledge, staged=None):
         result = None
@@ -1221,6 +1249,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
         if task["status"] in ("running", "overdue", "waiting_subtask", "extension_requested", "resumable"):
             view.update(self._deadline_view(db, task))
         view["workspace_access"] = task["workspace_access"]
+        view["delivery_policy"] = task["delivery_policy"]
         if task["file_plan"]:
             view.update(json.loads(task["file_plan"])["files"])
         if task["status"] in ("queued", "resumable"):
@@ -1259,11 +1288,11 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
     def delegate(self, token, child_id, instruction, context="", *, upstream=None,
                  topology_revision=None, binding_id=None, request_id=None, stage_timeout_seconds=None,
                  task_timeout_seconds=None, background=False, workspace_access="write",
-                 read_files=None, write_files=None):
+                 read_files=None, write_files=None, delivery_policy="inherit_on_takeover"):
         dispatched = self._dispatch_tasks(token, [{"child_id": child_id, "instruction": instruction, "context": context,
                                                   "binding_id": binding_id, "stage_timeout_seconds": stage_timeout_seconds,
                                                   "workspace_access": workspace_access,
-                                                  "read_files": read_files, "write_files": write_files,
+                                                  "read_files": read_files, "write_files": write_files, "delivery_policy": delivery_policy,
                                                   "task_timeout_seconds": task_timeout_seconds}],
                                           upstream, topology_revision, request_id, background)
         task = dispatched["tasks"][0]
@@ -1274,45 +1303,20 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
             reply["request_id"] = dispatched["request_id"]
         return reply
 
-    def delegate_many(self, token, tasks, *, upstream=None, topology_revision=None, request_id=None, background=False):
+    def delegate_many(self, token, tasks, *, upstream=None, topology_revision=None, request_id=None, background=False, dispatch_policy="atomic"):
         if not isinstance(tasks, list) or len(tasks) < 2:
             raise ValueError("批量委托至少需要两个不同的直属子会话")
-        return self._dispatch_tasks(token, tasks, upstream, topology_revision, request_id, background)
+        return self._dispatch_tasks(token, tasks, upstream, topology_revision, request_id, background, dispatch_policy=dispatch_policy)
 
-    def _dispatch_tasks(self, token, tasks, upstream, topology_revision, request_id, background=False, *, graph_id=None):
+    def _dispatch_tasks(self, token, tasks, upstream, topology_revision, request_id, background=False,
+                        *, graph_id=None, dispatch_policy="atomic", require_upstream=False):
+        if dispatch_policy not in ("atomic","best_effort","wait_available"):
+            raise ValueError("未知的派发策略")
         if type(background) is not bool:
             raise ValueError("background 必须为布尔值")
         if topology_revision is not None and (type(topology_revision) is not int or topology_revision < 0):
             raise ValueError("topology_revision 必须为非负整数")
-        prepared = {}
-        for task in tasks:
-            budget_fields = ("stage_timeout_seconds", "task_timeout_seconds")
-            if not isinstance(task, dict) or task.keys() - {
-                "child_id", "instruction", "context", "binding_id", "workspace_access",
-                "read_files", "write_files", *budget_fields
-            }:
-                raise ValueError("子任务包含未知委托字段")
-            child = _text(task.get("child_id"), "child_id", limit=64)
-            if child in prepared:
-                raise ValueError("同一批次每个直属子会话只接收一项任务")
-            binding_id = task.get("binding_id")
-            if binding_id is not None:
-                binding_id = _text(binding_id, "binding_id", limit=64)
-            prepared[child] = (binding_id, {"instruction": _text(task.get("instruction"), "instruction"),
-                                           "context": _text(task.get("context", ""), "context", required=False)})
-            access = task.get("workspace_access", "write")
-            if access not in ("read", "write"):
-                raise ValueError("workspace_access 必须为 read 或 write")
-            # Keep pre-upgrade request fingerprints valid for the default mode.
-            if access == "read":
-                prepared[child][1]["workspace_access"] = access
-            prepared[child][1].update(resources.declarations(task, access))
-            for key in budget_fields:
-                seconds = task.get(key)
-                if seconds is not None:
-                    if type(seconds) is not int or not 1 <= seconds <= self._max_task_timeout:
-                        raise ValueError(f"{key} 必须是 1 至 {int(self._max_task_timeout)} 的整数")
-                    prepared[child][1][key] = seconds
+        prepared = self._prepare_tasks(tasks)
         if request_id is not None:
             request_id = _text(request_id, "request_id", limit=64)
             request = [list(prepared.items()), upstream, topology_revision]
@@ -1320,6 +1324,8 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 request.append(True)
             if graph_id:
                 request.append(graph_id)
+            if dispatch_policy != "atomic":
+                request.append({"dispatch_policy":dispatch_policy})
             fingerprint = _digest(json.dumps(request, sort_keys=True))
         with self._transaction() as (db, staged):
             parent = self._session(db, token)
@@ -1342,78 +1348,153 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                     raise TopologyChanged("协作组已更新，请刷新连接后重新决定分工")
             self._expire(db, staged)
             outer = self._running_stage(db, token, upstream) if upstream is not None else None
+            if require_upstream and outer is None and db.execute(
+                    "SELECT 1 FROM agent_tasks WHERE child_id=? AND status IN ('running','overdue')",
+                    (parent,)).fetchone():
+                raise SessionConflict("处理委托期间继续分工须携带当前 upstream 阶段")
             if outer and outer["overall_deadline_at"] <= self._clock():
                 raise SessionConflict("总预算已用完，请先申请加时再继续派发")
-            if graph_id:
-                self.graph.check_dependencies(db, parent, prepared, outer, graph_id)
-            bindings = {}
-            for child, (expected, _) in prepared.items():
-                binding = db.execute("""SELECT id FROM agent_bindings
-                                        WHERE parent_id=? AND child_id=? AND active=1 AND graph_id IS ?""",
-                                     (parent, child, graph_id)).fetchone()
-                if expected is not None and (binding is None or binding["id"] != expected):
-                    raise TopologyChanged("连接已更新，请刷新可用会话后重新决定分工")
-                if binding is None:
-                    if graph_id:
-                        raise PermissionError("只能请求当前 Graph 中的直连邻居")
-                    raise PermissionError("只能委托当前直属子会话")
-                if self._presence(db, child)["status"] in ("offline", "suspended"):
-                    raise SessionConflict("目标会话当前离线")
-                bindings[child] = binding["id"]
-            if outer is not None and not background:
-                self._wait_for_subtask(db, staged, outer)
-            batch_id = uuid4().hex if len(prepared) > 1 else None
-            if batch_id:
-                db.execute("INSERT INTO agent_task_batches(id,parent_id) VALUES (?,?)", (batch_id, parent))
-            now = self._clock()
-            topic_id = (outer["topic_id"] if outer else uuid4().hex) if graph_id else None
-            dispatched = []
-            must_yield = False
-            for position, (child, (_, content)) in enumerate(prepared.items()):
-                access = content.get("workspace_access", "write")
-                if outer and outer["workspace_access"] == "read" and access != "read":
-                    raise SessionConflict("只读委托的下级任务也必须声明 workspace_access=read")
-                files = {k: content[k] for k in ("read_files", "write_files") if k in content}
-                root = self._workspace(db, child) if files or (outer and background) else None
-                plan = resources.resolve_files(root, files)
-                if outer and background and resources.conflicts(resources.scope(root, access, plan), outer):
-                    must_yield = True
-                task = {"id": uuid4().hex, "parent_id": parent, "child_id": child}
-                budget = content.get("task_timeout_seconds")
-                if outer is not None:
-                    overall_deadline = outer["overall_deadline_at"]
-                    if budget is not None:
-                        overall_deadline = min(overall_deadline, now + budget)
-                else:
-                    overall_deadline = now + (budget or self._task_timeout)
-                db.execute(
-                    """INSERT INTO agent_tasks(id,binding_id,parent_id,child_id,status,expires_at,created_at,
-                                               overall_deadline_at,stage_timeout_seconds,topic_id,background,workspace_access,file_plan,grace_seconds)
-                       VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)""",
-                    (task["id"], bindings[child], parent, child, now + self._queue_timeout, now, overall_deadline,
-                     content.get("stage_timeout_seconds"), topic_id, background, access,
-                     json.dumps(plan) if plan else None,
-                     min(outer["grace_seconds"], self._hard_grace) if outer else self._hard_grace),
-                )
-                if batch_id:
-                    db.execute("INSERT INTO agent_batch_items VALUES (?,?,?)", (task["id"], batch_id, position))
-                if outer is not None:
-                    db.execute("INSERT INTO agent_subtasks VALUES (?,?,?,?)",
-                               (task["id"], outer["id"], outer["attempt"], outer["stage"]))
-                self._task_event(db, staged, task, "dispatched", content)
-                dispatched.append({"task_id": task["id"], "peer_id" if graph_id else "child_id": child, "status": "queued"})
-            reply = {"batch_id": batch_id, "status": "queued", "tasks": dispatched}
-            if must_yield:
-                reply["workspace_notice"] = (
-                    "下游需要当前阶段占用的工作区。保存进度后调用 wait_task_updates 或 tree_wait_updates "
-                    "让出工作区，处理未读更新后继续让出，收到 waiting_subtask 后结束本轮。不要持锁轮询下游。")
-            if graph_id:
-                reply.update(topic_id=topic_id, topology=topology_of(graph_id), graph_id=graph_id)
+            rejected = []
+            if dispatch_policy == "best_effort":
+                for child in list(prepared):
+                    try:
+                        self._validate_targets(db,parent,{child:prepared[child]},graph_id,outer,False)
+                        content = prepared[child][1]
+                        if outer and outer["workspace_access"] == "read" and content.get("workspace_access") != "read":
+                            raise SessionConflict("只读委托不可下派写任务")
+                        resources.resolve_files(self._workspace(db,child),
+                            {k:content[k] for k in ("read_files","write_files") if k in content})
+                    except (PermissionError,SessionConflict,TopologyChanged,ValueError) as error:
+                        rejected.append({"peer_id" if graph_id else "child_id":child,"reason":str(error)})
+                        del prepared[child]
+            reply = (self._enqueue_tasks(db, staged, parent, prepared, graph_id, outer, background,
+                                         dispatch_policy == "wait_available") if prepared else
+                     {"status":"rejected","tasks":[],"batch_id":None})
+            if rejected:
+                reply["rejected"] = rejected
+                if prepared:
+                    reply["status"] = "partial"
             if request_id is not None:
                 reply["request_id"] = request_id
                 db.execute("INSERT INTO agent_dispatch_requests VALUES (?,?,?,?)",
                            (parent, request_id, fingerprint, json.dumps(reply)))
             return reply
+
+    def _prepare_tasks(self, tasks):
+        prepared = {}
+        for task in tasks:
+            budget_fields = ("stage_timeout_seconds", "task_timeout_seconds")
+            if not isinstance(task, dict) or task.keys() - {
+                "child_id", "instruction", "context", "binding_id", "workspace_access",
+                "read_files", "write_files", "delivery_policy", *budget_fields
+            }:
+                raise ValueError("子任务包含未知委托字段")
+            child = _text(task.get("child_id"), "child_id", limit=64)
+            if child in prepared:
+                raise ValueError("同一批次每个直属子会话只接收一项任务")
+            binding_id = task.get("binding_id")
+            if binding_id is not None:
+                binding_id = _text(binding_id, "binding_id", limit=64)
+            prepared[child] = (binding_id, {"instruction": _text(task.get("instruction"), "instruction"),
+                                           "context": _text(task.get("context", ""), "context", required=False)})
+            policy = task.get("delivery_policy", "inherit_on_takeover")
+            if policy not in ("inherit_on_takeover", "private", "share_upstream"):
+                raise ValueError("未知的交付策略")
+            if policy != "inherit_on_takeover":
+                prepared[child][1]["delivery_policy"] = policy
+            access = task.get("workspace_access", "write")
+            if access not in ("read", "write"):
+                raise ValueError("workspace_access 必须为 read 或 write")
+            # Keep pre-upgrade request fingerprints valid for the default mode.
+            if access == "read":
+                prepared[child][1]["workspace_access"] = access
+            prepared[child][1].update(resources.declarations(task, access))
+            for key in budget_fields:
+                seconds = task.get(key)
+                if seconds is not None:
+                    if type(seconds) is not int or not 1 <= seconds <= self._max_task_timeout:
+                        raise ValueError(f"{key} 必须是 1 至 {int(self._max_task_timeout)} 的整数")
+                    prepared[child][1][key] = seconds
+        return prepared
+
+    def _validate_targets(self, db, parent, prepared, graph_id, outer, wait):
+        if graph_id:
+            self.graph.check_dependencies(db, parent, prepared, outer, graph_id)
+        bindings = {}
+        for child, (expected, _) in prepared.items():
+            binding = db.execute("""SELECT id FROM agent_bindings
+                                    WHERE parent_id=? AND child_id=? AND active=1 AND graph_id IS ?""",
+                                 (parent, child, graph_id)).fetchone()
+            if expected is not None and (binding is None or binding["id"] != expected):
+                raise TopologyChanged("连接已更新，请刷新可用会话后重新决定分工")
+            if binding is None:
+                if graph_id:
+                    raise PermissionError("只能请求当前 Graph 中的直连邻居")
+                raise PermissionError("只能委托当前直属子会话")
+            if not wait and self._presence(db, child)["status"] in ("offline", "suspended"):
+                raise SessionConflict("目标会话当前离线")
+            bindings[child] = binding["id"]
+        return bindings
+
+    def _enqueue_tasks(self, db, staged, parent, prepared, graph_id, outer, background, wait=False):
+        bindings = self._validate_targets(db,parent,prepared,graph_id,outer,wait)
+        if outer is not None and not background:
+            self._wait_for_subtask(db, staged, outer)
+        batch_id = uuid4().hex if len(prepared) > 1 else None
+        if batch_id:
+            db.execute("INSERT INTO agent_task_batches(id,parent_id) VALUES (?,?)", (batch_id, parent))
+        now = self._clock()
+        topic_id = (outer["topic_id"] if outer else uuid4().hex) if graph_id else None
+        dispatched = []
+        must_yield = False
+        for position, (child, (_, content)) in enumerate(prepared.items()):
+            access = content.get("workspace_access", "write")
+            if outer and outer["workspace_access"] == "read" and access != "read":
+                raise SessionConflict("只读委托的下级任务也必须声明 workspace_access=read")
+            files = {k: content[k] for k in ("read_files", "write_files") if k in content}
+            root = self._workspace(db, child) if files or (outer and background) else None
+            plan = resources.resolve_files(root, files)
+            if outer and background and resources.conflicts(resources.scope(root, access, plan), outer):
+                must_yield = True
+            task = {"id": uuid4().hex, "parent_id": parent, "child_id": child}
+            budget = content.get("task_timeout_seconds")
+            if outer is not None:
+                overall_deadline = outer["overall_deadline_at"]
+                if budget is not None:
+                    overall_deadline = min(overall_deadline, now + budget)
+            else:
+                overall_deadline = now + (budget or self._task_timeout)
+            db.execute(
+                """INSERT INTO agent_tasks(id,binding_id,parent_id,child_id,status,expires_at,created_at,
+                                           overall_deadline_at,stage_timeout_seconds,topic_id,background,workspace_access,file_plan,grace_seconds)
+                   VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)""",
+                (task["id"], bindings[child], parent, child, now + self._queue_timeout, now, overall_deadline,
+                 content.get("stage_timeout_seconds"), topic_id, background, access,
+                 json.dumps(plan) if plan else None,
+                 min(outer["grace_seconds"], self._hard_grace) if outer else self._hard_grace),
+            )
+            if "delivery_policy" in content:
+                db.execute("UPDATE agent_tasks SET delivery_policy=? WHERE id=?", (content["delivery_policy"], task["id"]))
+            if batch_id:
+                db.execute("INSERT INTO agent_batch_items VALUES (?,?,?)", (task["id"], batch_id, position))
+            if outer is not None:
+                db.execute("INSERT INTO agent_subtasks VALUES (?,?,?,?)",
+                           (task["id"], outer["id"], outer["attempt"], outer["stage"]))
+            self._task_event(db, staged, task, "dispatched", content)
+            state = "queued"
+            if wait and self._presence(db,child)["status"] in ("offline","suspended"):
+                row = db.execute("SELECT * FROM agent_tasks WHERE id=?", (task["id"],)).fetchone()
+                self._pause(db,staged,row,"waiting_available",node=True)
+                state = "suspended"
+            dispatched.append({"task_id": task["id"], "peer_id" if graph_id else "child_id": child, "status": state})
+        reply = {"batch_id": batch_id, "status": "queued", "tasks": dispatched}
+        if must_yield:
+            reply["workspace_notice"] = (
+                "下游需要当前阶段占用的工作区。保存进度后调用 wait_task_updates 或 tree_wait_updates "
+                "让出工作区，处理未读更新后继续让出，收到 waiting_subtask 后结束本轮。不要持锁轮询下游。")
+        if graph_id:
+            reply.update(topic_id=topic_id, topology=topology_of(graph_id), graph_id=graph_id)
+        return reply
 
     @staticmethod
     def _node_config(db, session):
@@ -1469,6 +1550,13 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
             ).fetchone():
                 self._release_codex_wake(db, child, expected)
                 return None
+            if expected and expected["task_id"].startswith("mail-"):
+                notice = self._message_offer(db, child, expected)
+                if notice and include_skill:
+                    tree = self._session_tree(db, child)
+                    mode = topology_of(tree["graph_id"]) if tree else "tree"
+                    notice["skill"] = self._role_skill(db, child, load_session_skill(mode))
+                return notice
             candidate = self._claimable(db, child, expected)
             if candidate is None:
                 self._release_codex_wake(db, child, expected)
@@ -1495,6 +1583,8 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 content["subtask_results"] = self._subtask_results(db, task)
             # The issued cursor and subsequent reads must select the same attempt's dependencies.
             updates = self._read_updates(db, child, dict(task, attempt=attempt), task["updates_after"] or 0, staged=staged)
+            if self._unread_mail(db, task):
+                content["graph_mail_pending"] = True
             if updates["updates"]:
                 content["task_updates"] = updates
             overall_deadline = task["overall_deadline_at"]
@@ -1503,6 +1593,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                           claimed_workspace=?,wait_reason=NULL,alert_seq=NULL WHERE id=?""",
                        (attempt, stage, deadline, workspace, task["id"]))
             content["workspace_access"] = task["workspace_access"]
+            content["delivery_policy"] = task["delivery_policy"]
             content["workspace_guarded"] = bool(workspace)
             if task["workspace_access"] == "read":
                 content["workspace_notice"] = "只读委托，禁止修改工作区或启动写入工作区的命令。"
@@ -1584,14 +1675,17 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
     def _pending_delivery(self, db, child):
         expected = self._pending_stage(db, child)
         delivery = {"expected": expected}
-        if expected and db.execute("SELECT 1 FROM agent_tasks WHERE id=? AND topic_id IS NOT NULL",
+        if expected and expected["task_id"].startswith("mail-"):
+            tree = self._session_tree(db, child)
+            delivery["topology"] = topology_of(tree["graph_id"]) if tree else "tree"
+        elif expected and db.execute("SELECT 1 FROM agent_tasks WHERE id=? AND topic_id IS NOT NULL",
                                    (expected["task_id"],)).fetchone():
             delivery["topology"] = topology_of(self._session_tree(db, child)["graph_id"])
         return delivery
 
     def _pending_stage(self, db, child):
         candidate = self._claimable(db, child)
-        return candidate[1] if candidate else None
+        return candidate[1] if candidate else self._message_offer(db, child)
 
     @staticmethod
     def _workspace(db, child):
@@ -1654,9 +1748,9 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 return task, reference
         return None
 
-    def _subtask_results(self, db, task):
+    def _subtask_results(self, db, task, *, takeover=False):
         rows = db.execute(
-            """SELECT child.id AS task_id, child.child_id, child.status, e.seq
+            """SELECT child.id AS task_id, child.child_id, child.status, child.delivery_policy, e.seq
                FROM agent_subtasks s JOIN agent_tasks child ON s.task_id=child.id
                LEFT JOIN agent_session_events e ON e.seq=(
                    SELECT max(seq) FROM agent_session_events WHERE task_id=child.id AND session_id=child.parent_id
@@ -1666,6 +1760,10 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                WHERE s.upstream_id=? AND s.upstream_attempt=? ORDER BY s.upstream_stage,b.position""",
             (task["id"], task["attempt"]),
         )
+        if takeover:
+            return [{"task_id": r["task_id"], "child_id": r["child_id"], "status": r["status"],
+                     "content": self._payload(r["seq"]) if r["status"] == "completed" and r["delivery_policy"] != "private" else None}
+                    for r in rows]
         return [{key: row[key] for key in ("task_id", "child_id", "status")}
                 | {"content": self._payload(row["seq"])}
                 | ({"event_seq": row["seq"]} if row["status"] in ("needs_clarification", "extension_requested")
@@ -1723,6 +1821,7 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
                 raise SessionConflict("本方向的任务消息已达条数或字节上限。请停止发送进度，使用正式回包交付。")
             seq = self._notify(db, staged, recipient, "task_message", task_id,
                                {"kind": kind, "text": text, "from_session_id": sender})
+            self._queue_notice(db, recipient, seq, task["binding_id"])
             self._wake_for_update(db, recipient, task_id, seq)
             receipt = {"status": "queued", "seq": seq}
             if request_id:
@@ -1778,6 +1877,10 @@ class SessionExchange(SessionRecovery, SessionDeadlines):
         updates = [dict(row) | {"content": staged.events[row["seq"]].body
                                 if staged and row["seq"] in staged.events else self._payload(row["seq"])}
                    for row in rows[:100]]
+        for update in updates:
+            if update["event"] == "task_message":
+                db.execute("DELETE FROM message_wakes WHERE seq=? AND recipient=? AND taken IS NULL",
+                           (update["seq"], session))
         return {"updates": updates, "next_after": updates[-1]["seq"] if updates else after, "has_more": len(rows) > 100}
 
     def read_task_updates(self, token, task_id, after=0):

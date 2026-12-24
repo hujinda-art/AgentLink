@@ -1,4 +1,4 @@
-import { adapterPulse } from "../../host/tree_task_tools.mjs"
+import { adapterPulse, stateDirectories } from "../../host/tree_task_tools.mjs"
 import { readdirSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { createRuntime, readStateFile, registerTreeTools, sameDirectory } from "./core.mjs"
@@ -15,10 +15,13 @@ async function setupDirectory(ctx, options) {
     if (stopped || scanning) return
     scanning = true
     try {
-      for (const name of readdirSync(directory)) {
+      for (const dir of stateDirectories(directory)) {
+      let files
+      try { files = readdirSync(dir) } catch { continue }
+      for (const name of files) {
         if (stopped) return
         if (name !== "state.json" && !/^desktop-[a-f0-9]+\.json$/.test(name)) continue
-        const stateFile = join(directory, name)
+        const stateFile = join(dir, name)
         try {
           const { tree, opencode } = readStateFile(stateFile)
           const id = opencode?.session_id
@@ -43,6 +46,7 @@ async function setupDirectory(ctx, options) {
         } catch (error) {
           console.warn("[tree-opencode] Could not start session adapter:", error.message)
         }
+      }
       }
     } catch (error) {
       if (error.code !== "ENOENT") console.warn("[tree-opencode] Could not read adapter directory:", error.message)

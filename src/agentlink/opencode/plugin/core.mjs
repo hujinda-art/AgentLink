@@ -41,6 +41,7 @@ export function wakeIdFor(expected, generation) {
 }
 
 export function buildWakePrompt(expected, topology) {
+  if (expected.task_id.startsWith("mail-")) return collaborationWake(expected, topology)
   return collaborationWake(expected, topology) +
     "\n在 OpenCode Code Mode 下通过 execute 调用同名工具，例如 console.log(await tools.tree_claim_task({}))，回传用 tools.tree_return_task({status, content})。"
 }
@@ -307,7 +308,7 @@ export function createRuntime({ ctx, options = {}, installTools = true, fetchImp
     if (!turn) return
     const finished = turn
     turn = null
-    if (finished.quota && !finished.returned && !pendingResult) {
+    if (finished.quota && !finished.expected.task_id.startsWith("mail-") && !finished.returned && !pendingResult) {
       persistPending({ ...finished.expected, ...finished.quota, status: "suspended", content: "usage_limit_exceeded" })
       void flushResult().catch((error) => warn("暂停通知暂未送达", error))
     } else if (finished.claimed && !finished.returned && !pendingResult) {
@@ -489,6 +490,10 @@ export function createRuntime({ ctx, options = {}, installTools = true, fetchImp
       log("Tree 暂不可领取", active.expected)
       return { task: null }
     }
+    if (reply.task.kind === "message_wake") {
+      active.returned = true
+      return nativeClaim(reply.task)
+    }
     active.task = reply.task
     active.claimed = true
     persistCurrentWake({ task_id: reply.task.task_id })
@@ -604,7 +609,7 @@ export function createRuntime({ ctx, options = {}, installTools = true, fetchImp
     const upstream = active?.claimed && !active.returned ? active.expected : undefined
     if (!upstream && !allowUserTurn) throw new Error("当前回合没有已领取的 Tree 委托")
     const [path, body] = prepare(args, upstream)
-    if (active && !upstream && (path === '/delegate' || path === '/delegate-many')) {
+    if (active && !upstream && ['/delegate','/delegate-many','/dispatch-task','/graph/request'].includes(path)) {
       throw new Error('委托回合须先领取任务，结束阶段后不能继续派发')
     }
     if (path === "/task-updates" && !body.task_id) throw new Error("请提供要读取更新的 Tree 任务 ID")

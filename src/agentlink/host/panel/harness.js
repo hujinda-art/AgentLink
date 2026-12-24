@@ -34,7 +34,7 @@ function controls() {
   byId("select").textContent = ids.length ? "清空选择" : mode === "install" ? "选择已检测项" : "全选可用项";
   byId("select").disabled = busy || (!ids.length && !suggested().length);
   for (const id of ["refresh", "finish", "leave"]) byId(id).disabled = busy;
-  for (const button of document.querySelectorAll("[data-action]")) {
+  for (const button of document.querySelectorAll("main [data-action]")) {
     button.disabled = busy;
     button.setAttribute("aria-pressed", String(button.dataset.action === mode));
   }
@@ -156,7 +156,7 @@ byId("select").onclick = () => {
   for (const box of byId("cards").querySelectorAll("input")) box.checked = ids.includes(box.value);
   controls();
 };
-for (const button of document.querySelectorAll("[data-action]")) button.onclick = () => {
+for (const button of document.querySelectorAll("main [data-action]")) button.onclick = () => {
   if (mode !== button.dataset.action) { mode = button.dataset.action; message(); render(); }
 };
 byId("finish").onclick = byId("leave").onclick = () => run(async () => {

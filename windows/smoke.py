@@ -40,7 +40,7 @@ def check(folder):
         run(exe, "--start")
         assert state == json.loads((home / "runtime.json").read_bytes())
         url = "http://127.0.0.1:" + str(state["port"]) + "/tree-panel"
-        for path in ("", "/harness", "/harness.js", "/api/harness"):
+        for path in ("", "/harness", "/harness.js", "/api/harness", "/instances.js", "/rose.css", "/api/instances"):
             with urlopen(url + path, timeout=5) as response:
                 assert response.read()
         host, = (folder / "AgentLink/Desktop").glob("*/AgentLinkHost.exe")

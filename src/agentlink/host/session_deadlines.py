@@ -71,12 +71,14 @@ class SessionDeadlines:
     def _timeout_evidence(self, db, staged, task):
         # Keep only direct deliverables, never another session's messages or credentials.
         results = []
-        for row in db.execute("""SELECT t.id,t.child_id,t.status,e.seq FROM agent_subtasks s
+        for row in db.execute("""SELECT t.id,t.child_id,t.status,t.delivery_policy,e.seq FROM agent_subtasks s
                 JOIN agent_tasks t ON t.id=s.task_id
                 LEFT JOIN agent_session_events e ON e.seq=(SELECT max(seq) FROM agent_session_events
                     WHERE task_id=t.id AND session_id=t.parent_id AND event=t.status)
                 WHERE s.upstream_id=? AND s.upstream_attempt=? AND t.status IN ('completed','buffered')
                 ORDER BY t.created_at,t.rowid""", (task["id"], task["attempt"])):
+            if row["delivery_policy"] == "private":
+                continue
             content = self._payload(row["seq"])
             if row["seq"] in staged.events:
                 content = staged.events[row["seq"]].body
@@ -84,6 +86,6 @@ class SessionDeadlines:
                 fifo = db.execute("SELECT content FROM agent_reply_fifo WHERE task_id=? AND status='completed'",
                                   (row["id"],)).fetchone()
                 content = {"output": fifo[0]} if fifo else None
-            if content:
+            if content and "output" in content:
                 results.append({"task_id": row["id"], "child_id": row["child_id"], "content": content})
         return {"subtask_results": results} if results else None

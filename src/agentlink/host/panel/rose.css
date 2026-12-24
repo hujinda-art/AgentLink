@@ -1,0 +1,91 @@
+/* Shared palette for the development host and the installed AgentLink panel. */
+:root {
+  --ink: #392634;
+  --muted: #796471;
+  --accent: #ae3867;
+  --deep: #8b254f;
+  --line: #efdae3;
+  --stroke: #e6ccd8;
+  --highlight: #df88ad;
+  --tint: #ffe6f0;
+  --soft: #fff3f8;
+  --canvas: #fff7fa;
+  --paper: #fff;
+  --green: var(--accent);
+  accent-color: var(--accent);
+  background: var(--canvas);
+  color: var(--ink);
+}
+body { background: var(--canvas); color: var(--ink); }
+::selection { background: #ffcade; color: var(--ink); }
+body > header, body > header.top {
+  background: linear-gradient(105deg, #ffe5ef, #fff1f6 62%, #ffeaf2);
+  color: var(--ink); border-bottom: 1px solid var(--line);
+}
+.heading .brand { background: white; color: var(--accent); box-shadow: 0 2px 8px #ad49651a; }
+header a, .top-action, .session-source summary::marker { color: var(--accent); }
+header p, .top p, .catalog .thread-group, #status, section p, small { color: var(--muted); }
+.top-action, .tools :is(button,select) { background: white; border-color: var(--stroke); }
+.top-action:hover, .manage-link:hover { background: var(--soft); filter: none; }
+.top #new-group, #refresh, button.approve, #instance-dialog button[type=submit] {
+  background: var(--accent); color: white; border-color: var(--accent);
+}
+.top #new-group:hover, .primary:hover:not(:disabled), #refresh:hover { background: var(--deep); }
+body header .instance-switch { color: var(--deep); }
+body header .instance-switch :is(select,button,summary),
+body.agentlink-panel header .instance-switch :is(select,button,summary) {
+  background: white; border-color: var(--stroke); color: var(--deep);
+}
+body header .instance-switch :is(select,button,summary):hover,
+body.agentlink-panel header .instance-switch :is(select,button,summary):hover,
+.instance-switch .process-actions button:enabled:hover { background: var(--soft); }
+.instance-switch select option { color: var(--ink); }
+.instance-switch .process-actions { margin: 0; padding: 0; border: 0; }
+.adapter-actions button:not(.primary) {
+  color: var(--deep); border: 1px solid var(--stroke); background: white;
+}
+.instance-switch [role=status] { color: var(--deep); }
+.process-menu, .surface, .agentlink-panel main > section, .grid > section, #metrics div,
+.history-dialog, #instance-dialog {
+  color: var(--ink); background: white; border-color: var(--line);
+  box-shadow: 0 4px 18px #8e355509, 0 1px 3px #8e355506;
+}
+.history-dialog::backdrop, #instance-dialog::backdrop, dialog::backdrop { background: #3f193b59; }
+#instance-dialog :is(p:not([role]),small), .runtime { color: var(--muted); }
+#instance-dialog .instance-offline, .session-source, article { border-color: var(--line); }
+body :is(input,textarea,select), #instance-dialog :is(input,select,button) {
+  border-color: var(--stroke); color: var(--ink);
+}
+body :is(input,textarea)::placeholder { color: #89727f; }
+body :is(button,input,textarea,select,a,summary):focus-visible,
+body button:hover { outline-color: var(--highlight); }
+.mode-picker, .pill, .symbol, #auth input::file-selector-button {
+  background: var(--tint); color: var(--deep);
+}
+.mode-picker [aria-pressed=true] { background: var(--accent); color: white; }
+.session-source summary { color: var(--ink); }
+.group, .task pre, .node-help, #auth input, .runtime, #board .board-card,
+#board :is(#board-review,#board-policy) > details { background: var(--canvas); color: var(--ink); }
+.group.current, .entry:has(:checked), .tree-node.root, .peer-node[aria-pressed=true],
+.client:has(input:checked) { background: var(--soft); border-color: var(--highlight); }
+.group.current, .tree-node.root { background: var(--tint); }
+.catalog .entry:hover, .group:hover, .client:has(input:not(:disabled)):hover,
+.peer-node:hover, .peer-node:focus-visible { border-color: var(--highlight); }
+.quiet:hover:not(:disabled), #instance-dialog button[type=button]:hover { background: var(--soft); }
+.diagram {
+  background-color: #fffbfd;
+  background-image: radial-gradient(#efd4df 1px, transparent 1px);
+}
+#tree > .empty:only-child { background: #fffbfd; }
+.tree-list .tree-list, .tree-list .tree-list > li::before, .guide div { border-color: var(--highlight); }
+.tree-node, .peer-node, .client { border-color: var(--stroke); }
+.peer-node[aria-pressed=true] { box-shadow: 0 0 0 2px var(--tint); }
+.graph-map line { stroke: #c67798; }
+.graph-map text { fill: var(--deep); }
+.graph-map .emphasis { stroke: var(--accent); }
+#notice:not(.error), #message:not(.error), .runtime.live, .read {
+  background: var(--soft); color: var(--deep); border-color: var(--line);
+}
+td { background: var(--canvas); color: var(--muted); }
+.write { background: var(--deep); color: white; }
+.read { background: var(--tint); }

@@ -52,6 +52,7 @@ async function startTree({ pending, result, resultStatus, topology = "tree" }) {
       calls.claim += 1
       return send(response, 200, { task: {
         skill: body.include_skill ? skill : undefined,
+        ...(body.expected.task_id.startsWith("mail-") ? {kind:"message_wake"} : {}),
         task_id: body.expected.task_id, attempt: body.expected.attempt, stage: body.expected.stage,
         instruction: "read the top-level file names", context: "test", remaining_seconds: 60, stage_remaining_seconds: 30,
       } })
@@ -497,4 +498,21 @@ test("explicit usage limit suspends the corresponding stage", async () => {
     runtime.stop()
     tree.server.close()
   }
+})
+
+test("mail wake does not submit a result", async () => {
+  const tree = await startTree({pending:()=>({task_id:"mail-test",attempt:1,stage:1}),result:()=>({})})
+  const files = stateFile("http://127.0.0.1:"+tree.port)
+  const host = fakeHost()
+  const runtime = createRuntime({ctx:host.ctx,options:{stateFile:files.path}})
+  try {
+    await runtime.start()
+    await waitFor(()=>host.prompts.length===1)
+    assert.match(host.prompts[0].text,/消息提醒/)
+    runtime.observe({type:"session.inbox.delivered",data:{sessionID:SESSION,inboxID:host.prompts[0].id}})
+    assert.equal((await runtime.claim({sessionID:SESSION})).task.kind,"message_wake")
+    runtime.observe({type:"session.idle",data:{sessionID:SESSION}})
+    assert.equal(runtime.pendingResult,null)
+    assert.equal(tree.calls.result.length,0)
+  } finally { runtime.stop();tree.server.close() }
 })
