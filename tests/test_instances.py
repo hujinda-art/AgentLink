@@ -137,6 +137,21 @@ class HostProcesses(unittest.TestCase):
         for row in data["instances"]:
             self.assertEqual(set(row), {"name", "port", "release", "status"})
 
+    def test_linked_release_inventory(self):
+        release = self.tmp / "release"
+        path = release / "data/release-instances.json"
+        path.parent.mkdir(parents=True)
+        (self.tmp / "tree_instances.json").write_text('{"release2":18766}')
+        path.write_text('{"release2":21000,"release5":21001}')
+        hosts = profiles(self.tmp, release)
+        self.assertEqual(hosts["release2"].port, 21000)
+        self.assertEqual(hosts["release5"].home, release / "data/instances/release5")
+        with self.assertRaises(ValueError):
+            reserve("release5", root=self.tmp, release_root=release)
+        path.write_text('{"dev3":21003}')
+        with self.assertRaises(ValueError):
+            profiles(self.tmp, release)
+
     def test_registry(self):
         manifest=self.tmp/"tree_instances.json"
         for invalid in ({"dev2":8000},{"other":8080},{"dev2":18765},{"release2":0},{"dev":9000}):

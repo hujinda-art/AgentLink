@@ -77,6 +77,16 @@ def profiles(root=ROOT, release=None, *, include_panel=True):
         if local.keys() & extra.keys():
             raise ValueError("网页进程与固定实例重名")
         extra.update(local)
+        # Standalone releases own their port inside the same instance home.
+        shared = release / "data/release-instances.json"
+        if shared.exists():
+            entries = json.loads(shared.read_text(encoding="utf8"), object_pairs_hook=_distinct)
+            if not isinstance(entries, dict) or any(
+                not re.fullmatch(r"release[a-z0-9_-]{1,24}", k)
+                or type(v) is not int or not 1024 <= v <= 65535 for k, v in entries.items()
+            ):
+                raise ValueError("发行版进程清单无效")
+            extra.update(entries)
     for name, port in extra.items():
         if not re.fullmatch(r"(dev|release)[a-z0-9_-]{1,24}",name):
             raise ValueError("附加实例名应以 dev 或 release 开头，后接小写字母、数字、下划线或短横线")

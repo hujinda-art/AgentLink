@@ -40,6 +40,8 @@ py -3.11 -m venv .venv
 
 ### 切换进程与版本
 
+从发行版 `0.5.0b3` 起，可以在发行版目录运行 `.\.venv\Scripts\python.exe -m agentlink link-dev "E:\AI\AgentLink-dev"`，将示例路径换成你信任的开发版仓库根目录。该目录需要包含 `.venv` 和 `agent_harness/release_bridge.py`。刷新发行版页面，在「＋ 新建进程」中选择「开发版」。开发版面板也会列出独立发行版已登记的进程。两版使用同名发行版实例时，以发行版登记的端口为准。
+
 在开发版根目录运行以下命令。每个实例独立保存绑定、任务和数据库。多实例同时写入时，请使用不同的工作目录和原生对话。
 
 ```powershell

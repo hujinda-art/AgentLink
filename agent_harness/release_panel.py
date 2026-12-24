@@ -28,19 +28,20 @@ def main():
                 if serve_switch(self, url.path, release_root=release_root):
                     return
                 asset = server.PANEL_FILES.get(url.path)
-                if asset and asset[1] == "text/html":
+                if asset and asset[1] == "text/html" and "/tree-panel/instances.js" not in server.PANEL_FILES:
                     return panel_file(self, directory, *asset)
                 return super().panel_get(url)
 
         nonlocal control
-        handler = controlled_handler(PanelHandler, harness.store.path)
+        handler = PanelHandler if hasattr(PanelHandler, "lifecycle") else controlled_handler(PanelHandler, harness.store.path)
         control = handler.lifecycle
         return handler
 
     # Keep AgentLink's host, startup locks, runtime record and stop protocol intact.
     server.make_handler = make_handler
     try:
-        server.main(requested=int(sys.argv[1]))
+        options = {"external_control": True} if hasattr(server, "controlled_handler") else {}
+        server.main(requested=int(sys.argv[1]), **options)
     finally:
         server.make_handler = original
     restart_if_requested(control, release_root)
